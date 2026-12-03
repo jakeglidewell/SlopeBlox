@@ -49,6 +49,134 @@ test("the camera leans with the body while ignoring a board flick", () => {
   assert.ok(camera.roll > 0.02);
 });
 
+test("a carve reframes the line smoothly toward the turn exit", () => {
+  const terrain = { height: () => 0 };
+  let camera = createCameraState();
+  const rider = {
+    edge: 1,
+    heading: 0,
+    position: { across: 0, downhill: 40 },
+    speed: 26,
+    turnRate: 1.1,
+    velocity: { across: 4, downhill: 25 },
+  };
+  const first = stepCamera(camera, rider, 1 / 60, terrain);
+  for (let frame = 0; frame < 90; frame += 1) camera = stepCamera(camera, rider, 1 / 60, terrain);
+
+  assert.ok(first.roll > 0 && first.roll < 0.01, "the camera snapped into the turn");
+  assert.ok(camera.rig.position.x < camera.position.across - 0.7,
+    "camera did not move to the outside shoulder");
+  assert.ok(camera.rig.target.x > 3, "camera did not show the turn exit");
+});
+
+test("speed and airtime open the chase view without an abrupt lens change", () => {
+  const terrain = { height: () => 0 };
+  let camera = createCameraState();
+  const rider = riding({ air: 1.4, speed: 32, worldHeight: 1.4 });
+  const first = stepCamera(camera, rider, 1 / 60, terrain);
+  for (let frame = 0; frame < 120; frame += 1) camera = stepCamera(camera, rider, 1 / 60, terrain);
+
+  assert.ok(first.fov > 60 && first.fov < 62, "lens changed in one frame");
+  assert.ok(camera.fov > 67 && camera.fov <= 74);
+  assert.ok(camera.rig.target.z < -(40 + 28), "airtime did not extend the landing view");
+});
+
+test("a slash and pop give the chase camera a brief, filtered response", () => {
+  const terrain = { height: () => 0 };
+  const calm = riding({ air: 0.45, speed: 25, worldHeight: 0.45 });
+  let camera = createCameraState();
+  for (let frame = 0; frame < 90; frame += 1) camera = stepCamera(camera, calm, 1 / 60, terrain);
+  const settledFov = camera.fov;
+  const action = {
+    ...calm,
+    air: 0.65,
+    landingImpact: 4,
+    slash: 1,
+    steer: -1,
+    tweak: -1,
+    verticalVelocity: 5.5,
+    worldHeight: 0.65,
+  };
+  const first = stepCamera(camera, action, 1 / 60, terrain);
+  for (let frame = 0; frame < 45; frame += 1) camera = stepCamera(camera, action, 1 / 60, terrain);
+
+  assert.ok(first.action > 0 && first.action < 0.1, "camera action snapped in one frame");
+  assert.ok(camera.framing < -0.1, "camera did not respond to the rider's action side");
+  assert.ok(camera.action > 0.5, "camera did not react to the pop and slash");
+  assert.ok(camera.fov > settledFov + 1, "camera did not open for the action");
+});
+
+test("a sustained high-speed carve carries a wide, weighted chase view", () => {
+  const terrain = { height: () => 0 };
+  let camera = createCameraState();
+  const rider = riding({
+    edge: 1,
+    gForce: 1.35,
+    position: { across: 0, downhill: 40 },
+    speed: 33,
+    turnRate: 1.3,
+    velocity: { across: 5, downhill: 30 },
+  });
+  for (let frame = 0; frame < 150; frame += 1) camera = stepCamera(camera, rider, 1 / 60, terrain);
+
+  assert.ok(camera.action > 0.65, "committed turn did not build camera weight");
+  assert.ok(camera.rig.position.x < camera.position.across - 0.7,
+    "outside shoulder shift stayed too small");
+  assert.ok(camera.rig.target.x > 4.5, "turn exit was not opened enough");
+  assert.ok(camera.fov > 69 && camera.fov <= 74, "high-speed carve did not widen the view");
+});
+
+test("the chase anchor flows through a changing line instead of snapping to it", () => {
+  const terrain = { height: () => 0 };
+  let camera = createCameraState();
+  let across = 0;
+  let downhill = 0;
+  for (let frame = 0; frame < 150; frame += 1) {
+    across += 5 / 60;
+    downhill += 24 / 60;
+    camera = stepCamera(camera, riding({
+      position: { across, downhill }, speed: 24,
+      velocity: { across: 5, downhill: 24 },
+    }), 1 / 60, terrain);
+  }
+  const flowingAcross = camera.rig.position.x;
+  const riderAcross = across;
+  const firstBack = stepCamera(camera, riding({
+    position: { across: riderAcross, downhill }, speed: 24,
+    velocity: { across: -5, downhill: 24 },
+  }), 1 / 60, terrain);
+
+  assert.ok(flowingAcross > riderAcross - 2, "camera did not carry the rider's cross-slope line");
+  assert.ok(firstBack.rig.position.x > riderAcross - 2,
+    "camera snapped across when the rider changed edge");
+  assert.ok(Math.abs(firstBack.rig.position.x - flowingAcross) < 0.35,
+    "camera jumped sideways when the rider changed edge");
+});
+
+test("a crooked landing settles the camera into the new line instead of jerking", () => {
+  const terrain = { height: () => 0 };
+  let camera = createCameraState();
+  for (let frame = 0; frame < 120; frame += 1) {
+    camera = stepCamera(camera, riding({
+      position: { across: frame * 0.08, downhill: 40 + frame * 0.35 },
+      speed: 24, velocity: { across: 5, downhill: 23.5 },
+    }), 1 / 60, terrain);
+  }
+  const before = camera.rig.target.x;
+  const landed = stepCamera(camera, riding({
+    landingImpact: 7,
+    position: { across: 9.6, downhill: 82 },
+    speed: 22,
+    stumble: 0.4,
+    velocity: { across: -9, downhill: 20 },
+  }), 1 / 60, terrain);
+
+  assert.ok(Math.abs(landed.rig.target.x - before) < 0.45,
+    "the camera target jumped when the landing redirected momentum");
+  assert.ok(Math.abs(landed.travelHeading - camera.travelHeading) < 0.08,
+    "the chase heading accepted the redirected line in one frame");
+});
+
 const riding = (overrides = {}) => ({
   air: 0,
   heading: 0,

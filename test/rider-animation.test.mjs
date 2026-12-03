@@ -76,6 +76,41 @@ test("an edge catch tips the rider onto the snow", () => {
   );
 
   assert.ok(Math.abs(pose.fallRotation) > 0.8);
+  assert.ok(pose.fallYawCarry >= 0.96,
+    "the crash pose discarded the rider's incoming orientation");
+});
+
+test("an edge catch throws the rider over the caught board edge, not down the fall line", () => {
+  const boardYaw = 0.72;
+  const pose = getRiderPose(createRiderState({
+    boardYaw,
+    crashed: true,
+    crashReason: "edge-catch",
+    crashSpin: -1,
+    heading: 0.08,
+  }));
+  const expected = boardYaw + Math.PI / 2;
+  const difference = Math.atan2(Math.sin(pose.fallHeading - expected),
+    Math.cos(pose.fallHeading - expected));
+
+  assert.ok(Math.abs(difference) < 0.001,
+    "the fall followed momentum instead of the edge that caught");
+});
+
+test("a front impact goes over the board nose instead of straightening into momentum", () => {
+  const boardYaw = -0.66;
+  const pose = getRiderPose(createRiderState({
+    boardYaw,
+    crashed: true,
+    crashReason: "hazard",
+    crashSpin: 1,
+    heading: 0.42,
+  }));
+  const difference = Math.atan2(Math.sin(pose.fallHeading - boardYaw),
+    Math.cos(pose.fallHeading - boardYaw));
+
+  assert.ok(Math.abs(difference) < 0.001,
+    "the impact followed momentum rather than the board nose");
 });
 
 test("powder produces more terrain heave than ice", () => {
@@ -139,6 +174,25 @@ test("the grab reaches the board quickly and releases smoothly", () => {
   assert.ok(first.grab > 0 && first.grab < held.grab);
   assert.ok(held.grab > 0.8);
   assert.ok(released.grab < held.grab && released.grab > 0);
+});
+
+test("pose changes blend through the rider instead of cutting between shapes", () => {
+  const animator = createRiderAnimator();
+  const grounded = createRiderState({ speed: 22 });
+  const air = createRiderState({ air: 1.1, speed: 22, tweak: 1, verticalVelocity: 5 });
+  animator.step(grounded, {}, 1 / 60);
+  const target = getRiderPose(air, { crouch: 1, steer: 1 });
+  const first = animator.step(air, { crouch: 1, steer: 1 }, 1 / 60);
+  let held = first;
+  for (let frame = 0; frame < 10; frame += 1) {
+    held = animator.step(air, { crouch: 1, steer: 1 }, 1 / 60);
+  }
+  const release = animator.step(grounded, {}, 1 / 60);
+
+  assert.ok(first.jumpStretch > 0 && first.jumpStretch < target.jumpStretch);
+  assert.ok(Math.abs(first.boardTweak) > 0 && Math.abs(first.boardTweak) < Math.abs(target.boardTweak));
+  assert.ok(held.jumpStretch > first.jumpStretch && Math.abs(held.boardTweak) > Math.abs(first.boardTweak));
+  assert.ok(Math.abs(release.boardTweak) < Math.abs(held.boardTweak) && Math.abs(release.boardTweak) > 0);
 });
 
 test("rough snow loads the rider's legs and flexes the board", () => {
@@ -207,6 +261,34 @@ test("a flick moves the board first and leaves the jacket settling last", () => 
 
   assert.ok(kick.boardSwing > Math.abs(kick.shoulderTwist) * 2);
   assert.ok(Math.abs(release.clothLag) > 0.01);
+});
+
+test("wrapped board headings blend across the seam instead of teleporting a full turn", () => {
+  const animator = createRiderAnimator();
+  const start = createRiderState({ boardYaw: 3.05, torsoYaw: 3.05 });
+  const target = createRiderState({ boardYaw: -3.05, torsoYaw: -3.05 });
+  animator.step(start, {}, 0);
+  const frame = animator.step(target, {}, 1 / 60);
+  const moved = Math.atan2(Math.sin(frame.renderBoardYaw - 3.05),
+    Math.cos(frame.renderBoardYaw - 3.05));
+  const remaining = Math.atan2(Math.sin(-3.05 - frame.renderBoardYaw),
+    Math.cos(-3.05 - frame.renderBoardYaw));
+
+  assert.ok(Math.abs(moved) < 0.1, "the board took the long route across a wrapped heading");
+  assert.ok(Math.abs(remaining) > 0.05, "the visual board teleported directly to its target");
+});
+
+test("landing layers release continuously instead of cutting from air to ground", () => {
+  const animator = createRiderAnimator();
+  const air = createRiderState({ air: 0.9, airtime: 0.3, boardYaw: 0.7, tweak: 1 });
+  const ground = createRiderState({ boardYaw: 0.12, landingImpact: 5, crashSpeed: 0 });
+  animator.step(air, { steer: 1 }, 1 / 60);
+  const firstGroundFrame = animator.step(ground, {}, 1 / 60);
+
+  assert.ok(firstGroundFrame.renderAirborne > 0,
+    "the visual air state cut to ground in a single frame");
+  assert.ok(Math.abs(firstGroundFrame.boardPitch - air.terrainPitch) < 0.5,
+    "the board pitch cut to its ground pose in a single frame");
 });
 
 test("an air shifty twists the board while the shoulders stay quiet", () => {
@@ -281,11 +363,60 @@ test("a released flick swings slightly past straight and settles", () => {
 });
 
 test("a crash tumbles, sits up, and stands over the recovery window", () => {
+  const caught = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 1.82 }));
+  const pitching = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 1.62 }));
   const early = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 1.9 }));
   const middle = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 1.0 }));
   const late = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 0.2 }));
+  const stillDown = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 0.8 }));
+  const rising = getRiderPose(createRiderState({ crashed: true, crashSpin: 1, crashTimer: 0.5 }));
 
   assert.ok(early.crashCollapse > 0.2);
+  assert.ok(caught.fall < pitching.fall && caught.fallBrace < pitching.fallBrace,
+    "the caught edge skipped straight to the final fall pose");
   assert.ok(middle.crashSit > 0.5 && middle.crashCollapse > late.crashCollapse);
   assert.ok(Math.abs(late.fallRotation) < Math.abs(middle.fallRotation));
+  assert.ok(late.crashRecovery > middle.crashRecovery,
+    "the rider enters a distinct recovery after sliding");
+  assert.equal(stillDown.fall, 1, "the rider started getting up before the slide had settled");
+  assert.ok(rising.fall < stillDown.fall && rising.crashRecovery > 0,
+    "the rider did not begin a gradual get-up after holding the fallen pose");
+});
+
+test("crash speed separates a sliding spill from a brief high-speed tumble", () => {
+  const slow = getRiderPose(createRiderState({
+    crashed: true, crashReason: "landing-edge", crashSpeed: 9, crashTimer: 1.5,
+  }));
+  const fast = getRiderPose(createRiderState({
+    crashed: true, crashReason: "landing-edge", crashSpeed: 30, crashTimer: 1.5,
+  }));
+  const settled = getRiderPose(createRiderState({
+    crashed: true, crashReason: "landing-edge", crashSpeed: 30, crashTimer: 0.7,
+  }));
+
+  assert.ok(fast.fallSlide > 0 && slow.fallSlide > 0);
+  assert.notEqual(fast.fallSide, 0, "the rig knows which edge started the fall");
+  assert.ok(Math.abs(fast.fallTumble) > Math.abs(slow.fallTumble) + 0.05);
+  assert.ok(fast.fallBoardLift > slow.fallBoardLift,
+    "a faster tumble did not carry the board off the snow");
+  assert.ok(Math.abs(settled.fallTumble) < 0.01, "a tumble settles into the slide");
+});
+
+test("a low-speed edge catch still spills through the shoulder before sliding", () => {
+  const spill = getRiderPose(createRiderState({
+    crashed: true, crashReason: "landing-edge", crashSpeed: 8, crashTimer: 1.8,
+  }));
+
+  assert.ok(Math.abs(spill.fallTumble) > 0.06,
+    "the rider went straight from upright to a static slide");
+});
+
+test("a hard landing overload spills and lifts the board instead of becoming a seated pose", () => {
+  const spill = getRiderPose(createRiderState({
+    crashed: true, crashReason: "impact-overload", crashSpeed: 24, crashSpin: 1, crashTimer: 1.6,
+  }));
+
+  assert.notEqual(spill.fallKind, "sit");
+  assert.ok(spill.fallBoardLift > 0.2, "the hard landing left the board pinned to the snow");
+  assert.ok(Math.abs(spill.fallTumble) > 0.2, "the hard landing did not carry into a roll");
 });

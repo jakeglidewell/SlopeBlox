@@ -398,7 +398,20 @@ export function createRiderRenderer(
       context.fill();
       context.restore();
 
-      drawLowPolyRider(context, buildLowPolyRider(pose), {
+      // Keep the canvas fallback visually faithful to the articulated 3D crash
+      // rig: the board stays loose through the slide instead of lying flat.
+      const crashHold = state.crashed
+        ? clamp(((Number(state.crashTimer) || 0) - 0.35) / 1.55, 0, 1) *
+          (1 - clamp(Number(pose.crashRecovery) || 0, 0, 1))
+        : 0;
+      const crashBoardLift = state.crashed
+        ? Math.max(Number(pose.fallBoardLift) || 0,
+          clamp(Number(pose.fall) || 0, 0, 1) * (0.08 + 0.16 * crashHold))
+        : 0;
+      const renderedPose = state.crashed
+        ? { ...pose, crashBoardLift }
+        : pose;
+      drawLowPolyRider(context, buildLowPolyRider(renderedPose), {
         palette,
         rotation:
           (pose.airborne > 0

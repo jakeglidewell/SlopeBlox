@@ -56,10 +56,12 @@ export function getRiderPose(state, input = {}) {
   const lightness = clamp(state.boardLightness ?? 0, 0, 1);
   const flickBite = slash * (1 - lightness);
   const loadedCrouch = clamp(state.crouchAmount ?? 0, 0, 1);
+  const landingAbsorb = clamp((finiteOr(state.landingImpact) - 1.5) / 8, 0, 1) *
+    (1 - airborne);
   const bodyTilt = clamp(
-    finiteOr(state.lean, state.edge) * (0.2 + speedLean * 0.58) *
+    finiteOr(state.lean, state.edge) * (0.18 + speedLean * 0.48) *
       (1 - airborne * 0.6) +
-      edgeDirection * gForce * 0.055 + idleSway + impactWobble,
+      edgeDirection * gForce * 0.08 + idleSway + impactWobble,
     -0.8,
     0.8,
   );
@@ -84,6 +86,11 @@ export function getRiderPose(state, input = {}) {
     ? 2
     : finiteOr(state.crashTimer);
   const crashAge = state.crashed ? clamp(2 - crashTimer, 0, 2) : 0;
+  const crashSpeed = Math.max(0, finiteOr(state.crashSpeed, finiteOr(state.speed)));
+  // Every caught edge has enough energy for the rider to spill through the
+  // bindings. Speed decides whether that spill grows into a proper tumble, not
+  // whether the body moves at all.
+  const crashEnergy = clamp((crashSpeed - 5) / 25, 0, 1);
   const crashCollapse = state.crashed
     ? clamp(crashAge / 0.12, 0, 1) *
       (1 - clamp((crashAge - 1.15) / 0.85, 0, 1))
@@ -92,30 +99,103 @@ export function getRiderPose(state, input = {}) {
     ? clamp((crashAge - 0.55) / 0.4, 0, 1) *
       (1 - clamp((crashAge - 1.35) / 0.5, 0, 1))
     : 0;
+  // Going down, sliding, and getting back up: 1 is flat on the snow.
+  const ease = (share) => {
+    const t = clamp(share, 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  // Crash motion has four beats: an edge catches, hips pitch through it, hands
+  // find the snow, then the rider settles into the slide. Reaching the final
+  // lie-down in one quarter-second made every crash look like a pose swap.
+  const fall = !state.crashed ? 0
+    : crashAge < 0.32 ? ease(crashAge / 0.32)
+      : crashAge < 1.28 ? 1
+        : crashAge < 1.7 ? 1 - ease((crashAge - 1.28) / 0.42) * 0.5
+          : (1 - ease((crashAge - 1.7) / 0.3)) * 0.5;
+  const fallBrace = !state.crashed ? 0
+    : ease((crashAge - 0.14) / 0.26) * (1 - clamp((crashAge - 1.05) / 0.35, 0, 1));
+  // Recovery is its own action, not the fall played backward: first collect under
+  // the torso, then stand back into the riding stance.
+  const crashRecovery = state.crashed ? ease((crashAge - 1.28) / 0.72) : 0;
+  // Which way the rider's chest faces across the hill: toward +across riding
+  // regular, the other way riding switch.
+  const chestSide = state.switchRiding ? -1 : 1;
+  const thrown = Math.sign(finiteOr(state.crashSpin)) || 1;
+  const carriedCrashAngular = Math.abs(finiteOr(state.crashAngularVelocity)) > 0.01
+    ? finiteOr(state.crashAngularVelocity)
+    : thrown * (0.65 + crashEnergy * 2.4);
+  // A gentle overload sits the rider down. A hard landing has enough momentum to
+  // spill through the bindings just like an edge catch; treating both as a sit
+  // was why big crashes left the board perfectly pinned to the snow.
+  const overloadSpill = state.crashReason === "impact-overload" && crashSpeed >= 11;
+  // Hitting something throws them forward. Catching an edge or hard landing
+  // throws them over it: onto the chest if that is the way the chest faces, onto
+  // the back if not.
+  const fallKind = !state.crashed ? ""
+    : state.crashReason === "impact-overload" && !overloadSpill ? "sit"
+      : state.crashReason === "hazard" || thrown === chestSide ? "front" : "back";
+  const tumbleEnd = 0.56 + crashEnergy * 0.54;
+  const tumbleWindow = state.crashed
+    ? crashAge < 0.12 ? ease(crashAge / 0.12)
+      : crashAge < tumbleEnd ? 1 - ease((crashAge - 0.12) / Math.max(0.01, tumbleEnd - 0.12))
+        : 0
+    : 0;
+  // A slow catch makes one small roll through the shoulder. A fast one carries
+  // farther through the roll before snow friction settles the rider into a slide.
+  // This is an accumulated forward rotation, rather than an oscillation that
+  // merely makes the torso shake above a planted board.
+  const tumblePhase = clamp((crashAge - 0.1) / Math.max(0.01, tumbleEnd - 0.1), 0, 1);
+  const fallTumble = Math.sin(Math.PI * tumblePhase) * Math.sign(carriedCrashAngular || thrown) *
+    (fallKind === "sit" ? 0.08 + crashEnergy * 0.18 : 0.22 + crashEnergy * 0.82 +
+      clamp(Math.abs(carriedCrashAngular) / 4.2, 0, 1) * 0.46) *
+    tumbleWindow;
+  const fallSlide = state.crashed
+    ? fall * clamp((crashAge - 0.34) / 0.2, 0, 1) * (1 - tumbleWindow * 0.35)
+    : 0;
+  // How far the rider's mass has travelled beyond the bindings. This is distinct
+  // from the roll angle: a believable fall has a real lunge before the slide.
+  const fallThrow = state.crashed
+    ? ease((crashAge - 0.06) / 0.3) * (1 - crashRecovery * 0.65)
+    : 0;
+  // The bindings pull the board into the spill. It clears the snow only during
+  // the impact, then drops back onto its base for the slide.
+  const fallBoardLift = (fallKind === "sit" ? 0.05 + crashEnergy * 0.14
+    : 0.18 + crashEnergy * 0.45) * tumbleWindow * (1 - crashRecovery * 0.8);
+  const travel = finiteOr(state.heading);
+  // A fallen board stays with the rider. The regular board controller takes over
+  // only after recovery, avoiding an impossible spine-and-binding unwind.
+  const crashBoardYaw = finiteOr(state.boardYaw, travel);
+  const caughtEdge = ["edge-catch", "landing-edge", "rail-edge"].includes(state.crashReason);
+  const boardForward = Math.cos(normalizeAngle(travel - crashBoardYaw)) >= 0
+    ? crashBoardYaw
+    : normalizeAngle(crashBoardYaw + Math.PI);
+  // An edge catch throws a rider across the board, over the toe or heel edge.
+  // It does not first steer the board toward the fall line and then drop the
+  // rider in front of it. Direct impacts go over the board's nose or tail too,
+  // rather than silently re-aiming the board toward momentum first.
+  const fallHeading = state.crashed && caughtEdge
+    ? normalizeAngle(crashBoardYaw - thrown * Math.PI / 2)
+    : state.crashed ? boardForward : travel;
   const crashFallAngle = crashAge < 0.4
     ? 1.1 + crashAge / 0.4 * 1.1
-    : crashAge < 0.75
+    : crashAge < 1.28
       ? 2.2
-      : crashAge < 1.3
-        ? 2.2 - (crashAge - 0.75) / 0.55 * 1.3
-        : 0.9 * (1 - clamp((crashAge - 1.3) / 0.7, 0, 1));
+      : 2.2 * (1 - ease((crashAge - 1.28) / 0.72));
+  // The physics and the animation both report the same held crouch. Take the
+  // stronger signal instead of adding them together; stacking both drove the
+  // hips to the board and made every carve look like a squat.
+  const controlCrouch = Math.max(loadedCrouch, requestedCrouch * 0.9);
   const crouch = clamp(
-    0.28 +
-      speedLean * 0.05 +
-      // A carve sits the rider down a little; it does not fold them up.
-      edgeAmount * 0.2 +
-      loadedCrouch * 0.52 +
-      requestedCrouch * 0.22 +
-      airborne * 0.26 +
-      apexTuck * 0.16 -
-      airOpen * 0.2 -
-      jumpStretch * 0.1 +
+    0.26 + speedLean * 0.015 +
+      // Faster turns set a little more edge and bring the hips lower, while the
+      // shoulders stay stacked instead of folding into a deep squat.
+      edgeAmount * (0.11 + speedLean * 0.06) + controlCrouch * 0.56 +
+      airborne * 0.18 + apexTuck * 0.16 - airOpen * 0.12 - jumpStretch * 0.1 +
       // The legs already soak a bump as leg travel; this is only the brace for it.
-      bumpImpact * 0.14 +
-      gForce * 0.08 +
-      flickBite * 0.18,
-    0,
-    1,
+      bumpImpact * 0.1 + gForce * 0.05 + landingAbsorb * 0.12 + flickBite * 0.14 -
+      skid * 0.04,
+    0.2,
+    0.86,
   );
   const handDrift = Math.sin(elapsed * 1.09) + Math.sin(elapsed * 0.73 + 0.8) * 0.4;
   // A hard carve always slides a little; that is riding, not losing it.
@@ -133,15 +213,15 @@ export function getRiderPose(state, input = {}) {
     // Where the hands hang for this pose; the animator adds how they trail it.
     arms: armTargets({ airborne, airOpen, collapse: crashCollapse, crouch,
       drift: handDrift, elapsed, lift: jumpStretch, speed: speedLean, stumble,
-      tilt: bodyTilt }),
+      switchRiding: Boolean(state.switchRiding), tilt: bodyTilt * chestSide }),
     boardRoll: clamp(
-      finiteOr(state.edge) * (0.26 + speedLean * 0.79) *
+      finiteOr(state.edge) * (0.26 + speedLean * 0.86) *
         (state.surface === "rail" ? 0.1 : 1 - airborne * 0.7) + restingEdge +
         finiteOr(state.terrainRoll) * 0.18 +
         Math.sin(chatterPhase * 3.1) * chatter * 0.012 +
         impactWobble * 0.5,
-      -1.08,
-      1.08,
+      -1.2,
+      1.2,
     ),
     bodyTilt,
     boardSwing: boardSwing * flickVariation,
@@ -154,7 +234,9 @@ export function getRiderPose(state, input = {}) {
     ),
     snowResponse: clamp(compression * 0.55 + bumpImpact * 0.5 + chatter * 0.12,
       0, 1),
-    boardYaw: state.boardYaw ?? state.heading,
+    boardYaw: state.crashed ? crashBoardYaw : state.boardYaw ?? state.heading,
+    hipCountershift: clamp(edgeAmount * (0.03 + speedLean * 0.14) *
+      (1 - skid * 0.45) * (1 - airborne), 0, 0.2),
     bodyYaw: state.torsoYaw ?? state.heading,
     bodySpin:
       (state.torsoRotation ?? state.torsoYaw ?? state.heading) -
@@ -170,7 +252,8 @@ export function getRiderPose(state, input = {}) {
     flickBite,
     boardPitch:
       airborne * verticalPhase * 0.18 + pop * 0.34 +
-      (state.terrainPitch ?? 0) * 0.6 +
+      // The board's lie on the snow comes from the snow itself; this is only a nudge.
+      (state.terrainPitch ?? 0) * 0.1 +
       (state.noseFloat ?? 0) * 0.12 +
       (state.pressAmount ?? 0) * 0.15,
     boardSlip: clamp(state.slipAngle ?? 0, -0.75, 0.75),
@@ -182,14 +265,31 @@ export function getRiderPose(state, input = {}) {
       1,
     ),
     crouch,
+    fall,
+    fallBrace,
+    // Which way the body goes down: edge catches go across the board; impacts
+    // continue in the direction the rider was travelling.
+    fallHeading,
+    // Momentum carries the shoulders through the fall. The rig uses this to
+    // preserve the rider's entry orientation instead of instantly squaring the
+    // chest with the direction of the slide.
+    fallYawCarry: state.crashed
+      ? clamp(0.96 + crashEnergy * 0.03 + Math.abs(finiteOr(state.boardOffset)) * 0.02, 0.96, 0.99)
+      : 0,
+    fallKind,
+    // The edge that caught directs the board's controlled collapse in the rig.
+    fallSide: thrown,
+    fallSlide,
+    fallThrow,
+    fallTumble,
+    fallAngularVelocity: carriedCrashAngular,
+    fallBoardLift,
     fallRotation: state.crashed
       ? (Math.sign(state.crashSpin) || 1) * crashFallAngle
       : 0,
     crashCollapse,
     crashSit,
-    crashRecovery: state.crashed
-      ? clamp((1.25 - crashTimer) / 1.25, 0, 1)
-      : 0,
+    crashRecovery,
     foreAft: clamp(
       ((state.frontFootPressure ?? 0.5) - 0.5) * 2 -
         (state.noseFloat ?? 0) * 0.24,
@@ -206,7 +306,7 @@ export function getRiderPose(state, input = {}) {
     grab: airborne * requestedCrouch,
     jumpStretch: clamp(
       jumpStretch + pop * 0.58 + airOpen * 0.33 +
-        airborne * requestedStretch * 0.32,
+        airborne * requestedStretch * 0.32 + lightness * 0.14 * (1 - airborne),
       0,
       1,
     ),
@@ -248,7 +348,7 @@ export function getRiderPose(state, input = {}) {
         Math.sin(elapsed * finiteOr(state.speed) * 2.63 + 0.5) * 0.25),
     breath: Math.sin(elapsed * 1.67) * 0.5,
     hipTwist: clamp(boardSwing * 0.68, -1, 1),
-    shoulderTwist: clamp(-boardSwing * 0.16 - finiteOr(state.edge) * 0.08, -0.45, 0.45),
+    shoulderTwist: clamp(-boardSwing * 0.16 - finiteOr(state.edge) * 0.045, -0.4, 0.4),
     armLag: 0,
     clothLag: 0,
     stumble,
@@ -268,7 +368,7 @@ export function getRiderPose(state, input = {}) {
   });
 }
 
-const createSpring = () => ({ value: 0, velocity: 0 });
+const createSpring = (value = 0) => ({ value, velocity: 0 });
 
 const advanceSpring = (spring, target, frequency, delta, damping = 0.74) => {
   const steps = Math.max(1, Math.ceil(delta * 120));
@@ -300,8 +400,22 @@ const advanceLoose = (spring, push, frequency, delta, damping) => {
   return spring.value;
 };
 
-const LAYERS = ["airStyle", "arm", "cloth", "crouch", "float", "grab", "head", "hinge",
-  "hips", "lean", "shoulders", "side", "stumble", "sway", "swing", "twist"];
+// Visual rotations take the shortest route across the -pi/pi seam. Physics is
+// intentionally immediate; this layer makes a 3D board look continuous instead
+// of teleporting through a full turn when its wrapped heading changes sign.
+const advanceAngle = (spring, target, response, delta) => {
+  // The physics already carries angular momentum. This is only a light visual
+  // filter, so the displayed feet stay locked to the board instead of lagging it.
+  const difference = normalizeAngle(target - spring.value);
+  spring.value = normalizeAngle(spring.value + difference * (1 - Math.exp(-response * delta)));
+  return spring.value;
+};
+
+const LAYERS = ["airStyle", "airOpen", "arm", "boardTweak", "cloth", "crouch", "drag",
+  "airborne", "boardPitch", "boardRoll", "crashCollapse", "crashSit", "fall", "fallBoard",
+  "fallBrace", "fallHeading", "fallThrow", "fallTumble", "float", "foreAft", "grab", "head",
+  "hinge", "hips", "jump", "lean", "recovery", "boardSwing", "boardYaw", "bodyYaw", "shoulders",
+  "side", "stumble", "sway", "swing", "twist"];
 const createLayers = () =>
   Object.fromEntries(LAYERS.map((name) => [name, createSpring()]));
 // What the rider is doing off their own bat: idle life, small moves, air style.
@@ -312,7 +426,10 @@ const createStyle = () => ({
   count: 0,
   ease: 0,
   gap: flourishGap(0),
+  grabLock: 0,
+  grabReleaseAge: 0,
   jumps: 0,
+  armPose: null,
   rising: undefined,
   wasAirborne: false,
 });
@@ -327,20 +444,12 @@ export function createRiderAnimator() {
   let layers = createLayers();
   let style = createStyle();
   let initialized = false;
-  let steerDirection = 0;
-  let flickAge = 0;
-  let recoveryAge = Infinity;
-  let recoveryDirection = 0;
 
   return Object.freeze({
     reset() {
       layers = createLayers();
       style = createStyle();
       initialized = false;
-      steerDirection = 0;
-      flickAge = 0;
-      recoveryAge = Infinity;
-      recoveryDirection = 0;
     },
     step(state, input = {}, deltaSeconds = 0) {
       const target = getRiderPose(state, input);
@@ -351,35 +460,35 @@ export function createRiderAnimator() {
       const elapsed = finiteOr(state.elapsed);
       const speed = finiteOr(state.speed);
       const speedLean = clamp((speed - 8) / 22, 0, 1);
-      const direction = Math.abs(steer) > 0.05 && target.butter < 0.5
-        ? Math.sign(steer)
-        : 0;
-      if (direction !== 0 && direction !== steerDirection) {
-        flickAge = 0;
-        recoveryAge = Infinity;
-      } else if (direction !== 0) {
-        flickAge += delta;
-      }
-      if (direction === 0 && steerDirection !== 0) {
-        recoveryAge = 0;
-        recoveryDirection = steerDirection;
-      }
-      if (direction === 0 && recoveryAge < 0.3) recoveryAge += delta;
-      steerDirection = direction;
-      let boardSwing = target.boardSwing;
-      if (direction !== 0 && flickAge < 0.05) {
-        boardSwing *= 0.45 + flickAge / 0.05 * 0.55;
-      }
-      if (direction === 0 && recoveryAge < 0.3) {
-        boardSwing -= recoveryDirection * 0.12 *
-          Math.sin(Math.PI * recoveryAge / 0.3);
-      }
+      const wantedBoardSwing = target.boardSwing;
       if (!initialized) {
+        layers.airOpen.value = target.airOpen;
+        layers.airborne.value = target.airborne;
+        layers.boardPitch.value = target.boardPitch;
+        layers.boardRoll.value = target.boardRoll;
+        layers.boardTweak.value = target.boardTweak;
         layers.crouch.value = target.crouch;
+        layers.drag.value = target.handDrag;
+        layers.foreAft.value = target.foreAft;
+        layers.fall.value = target.fall;
+        layers.fallBoard.value = target.fallBoardLift;
+        layers.fallBrace.value = target.fallBrace;
+        layers.fallHeading.value = target.fallHeading;
+        layers.fallThrow.value = target.fallThrow;
+        layers.fallTumble.value = target.fallTumble;
+        layers.boardSwing.value = target.boardSwing;
+        layers.jump.value = target.jumpStretch;
         layers.lean.value = target.bodyTilt;
+        layers.recovery.value = target.crashRecovery;
+        layers.crashCollapse.value = target.crashCollapse;
+        layers.crashSit.value = target.crashSit;
+        layers.boardYaw.value = target.boardYaw;
+        layers.bodyYaw.value = target.bodyYaw;
         layers.sway.value = target.bodyTilt;
         initialized = true;
       }
+      const boardSwing = advanceSpring(layers.boardSwing, wantedBoardSwing,
+        4.8, delta, 0.45);
 
       // Quiet riding: nothing held, no edge set, nothing to recover from, and no
       // more air than the float over a roller.
@@ -387,7 +496,7 @@ export function createRiderAnimator() {
         Math.abs(steer) < 0.1 && Math.abs(carve) < 0.15 && holdingCrouch < 0.1 &&
         Math.abs(finiteOr(state.edge)) < 0.22 && finiteOr(state.slash) < 0.1 &&
         target.stumble < 0.25;
-      style.ease += (Number(calm) - style.ease) * (1 - Math.exp(-delta * (calm ? 2.5 : 9)));
+      style.ease += (Number(calm) - style.ease) * (1 - Math.exp(-delta * (calm ? 2.5 : 3.6)));
       // Smaller the faster the rider is going.
       const show = style.ease * (1 - speedLean * 0.45);
       style.calm = calm ? style.calm + delta : 0;
@@ -416,9 +525,26 @@ export function createRiderAnimator() {
       style.wasAirborne = target.airborne > 0;
       const falling = finiteOr(state.verticalVelocity) < 0;
       const landingSoon = falling ? clamp(1 - (finiteOr(state.air) - 0.25) / 0.7, 0, 1) : 0;
+      if (state.crashed || target.airborne < 0.05) {
+        style.grabLock = 0;
+        style.grabReleaseAge = 0;
+      } else if (holdingCrouch > 0.25) {
+        style.grabLock = 1;
+        style.grabReleaseAge = 0;
+      } else if (style.grabLock > 0) {
+        style.grabReleaseAge += delta;
+      }
+      const timeToSnow = falling
+        ? Math.max(0, finiteOr(state.air)) / Math.max(0.5, -finiteOr(state.verticalVelocity))
+        : Infinity;
+      const grabRelease = falling ? clamp(timeToSnow / 0.12, 0, 1) : 1;
+      const releasedGrab = style.grabLock *
+        (1 - clamp(style.grabReleaseAge / 0.18, 0, 1));
+      const grabTarget = target.airborne * Math.max(holdingCrouch, releasedGrab) * grabRelease;
       const handsOff = (1 - clamp(Math.abs(finiteOr(state.tweak)) * 3, 0, 1)) *
         (1 - holdingCrouch) * (1 - Math.abs(steer)) *
-        (1 - clamp(Math.abs(finiteOr(state.spinVelocity)) / 2.5, 0, 1));
+        (1 - clamp(Math.abs(finiteOr(state.spinVelocity)) / 2.5, 0, 1)) *
+        (1 - grabTarget);
       const airStyle = clamp(advanceSpring(layers.airStyle,
         state.crashed ? 0 : target.airborne * handsOff * (1 - landingSoon) *
           clamp((finiteOr(state.airtime) - 0.1) / 0.25, 0, 1),
@@ -429,26 +555,84 @@ export function createRiderAnimator() {
       const styleRoll = add("styleRoll") - styleSide * airStyle * 0.07;
       const stylePitch = add("stylePitch") - airStyle * 0.05;
       // Idle life: sink a little into each lazy edge change.
-      const flow = Math.sin(elapsed * 1.8 + 0.15) ** 2 * 0.04 * style.ease;
+      const flow = Math.sin(elapsed * 1.8 + 0.15) ** 2 * 0.03 * style.ease;
 
-      const headLook = advanceSpring(layers.head, target.headLook + add("headLook"),
-        5.5, delta);
-      // Hips snap round with the board and wobble once: quick and loose.
+      const headLookTarget = target.headLook * (1 - target.airborne * 0.88) +
+        add("headLook") * (1 - target.airborne * 0.65);
+      const headLook = advanceSpring(layers.head, headLookTarget,
+        target.airborne > 0.1 ? 8 : 5.5, delta, 0.9);
+      // The hips absorb the board's flick while the shoulders stay calm.
       const hipTwist = advanceSpring(layers.hips, (boardSwing + styleYaw) * 0.68,
-        4, delta, 0.5);
+        2.7, delta, 0.88);
       const shoulderTwist = advanceSpring(layers.shoulders,
-        target.shoulderTwist + hipTwist * 0.12, 1.5, delta);
+        target.shoulderTwist + hipTwist * 0.12, 1.45, delta, 0.92);
       const armLag = advanceSpring(layers.arm,
-        -boardSwing * 0.23 - shoulderTwist * 0.4, 1.7, delta);
+        -boardSwing * 0.23 - shoulderTwist * 0.4, 1.7, delta, 0.92);
       const clothLag = advanceSpring(layers.cloth,
-        -boardSwing * 0.9 - hipTwist * 0.22, 1.8, delta, 0.68);
-      const bodyTilt = advanceSpring(layers.lean, target.bodyTilt, 3, delta);
+        -boardSwing * 0.9 - hipTwist * 0.22, 2.2, delta, 0.9);
+      const bodyTilt = advanceSpring(layers.lean, target.bodyTilt, 3.4, delta, 0.92);
       const crouchTarget = clamp(target.crouch + flow + add("crouch") + airStyle * 0.07, 0, 1);
       const crouch = clamp(advanceSpring(layers.crouch, crouchTarget,
         crouchTarget > layers.crouch.value ? 6.5 : 1.9, delta, 0.7), 0, 1);
       const stumble = advanceSpring(layers.stumble, target.stumble, 2.4, delta);
-      const grab = advanceSpring(layers.grab, target.grab,
-        target.grab > layers.grab.value ? 5.5 : 4, delta, 0.86);
+      let grab = advanceSpring(layers.grab, grabTarget,
+        grabTarget > layers.grab.value ? 6.4 : 9, delta, 0.9);
+      if (holdingCrouch <= 0.25 && style.grabReleaseAge > 0) {
+        // A damped spring can still be travelling toward the board for a frame
+        // after the player lets go. Keep the visual hand moving out of the grab
+        // at the release rate instead of letting momentum deepen it once more.
+        grab = Math.min(grab, grabTarget);
+        layers.grab.value = grab;
+      }
+      // These are presentation values. Contact still comes straight from the
+      // board physics, but the rider reaches each new shape through their legs,
+      // spine and arms instead of cutting to it on an input edge.
+      const jumpStretch = clamp(advanceSpring(layers.jump, target.jumpStretch,
+        target.jumpStretch > layers.jump.value ? 4.8 : 3.2, delta, 0.86), 0, 1);
+      const airOpen = clamp(advanceSpring(layers.airOpen, target.airOpen,
+        target.airOpen > layers.airOpen.value ? 3.4 : 4.5, delta, 0.84), 0, 1);
+      const boardTweak = clamp(advanceSpring(layers.boardTweak, target.boardTweak,
+        5.8, delta, 0.82), -1.35, 1.35);
+      const renderAirborne = clamp(advanceSpring(layers.airborne, target.airborne,
+        target.airborne > layers.airborne.value ? 10 : 8, delta, 0.92), 0, 1);
+      const boardRoll = clamp(advanceSpring(layers.boardRoll, target.boardRoll,
+        9.5, delta, 0.92), -1.08, 1.08);
+      const boardPitch = clamp(advanceSpring(layers.boardPitch, target.boardPitch,
+        8, delta, 0.92), -0.6, 0.6);
+      const foreAft = clamp(advanceSpring(layers.foreAft,
+        clamp(target.foreAft + add("foreAft"), -1, 1), 4.2, delta, 0.84), -1, 1);
+      const handDrag = clamp(advanceSpring(layers.drag, target.handDrag,
+        target.handDrag > layers.drag.value ? 3.8 : 4.6, delta, 0.86), 0, 1);
+      // Physics owns the actual contact heading. The visual board and torso
+      // chase it through a bounded, wrap-safe path so a landing or sign change
+      // cannot cut the rider from one orientation to another.
+      const renderBoardYaw = advanceAngle(layers.boardYaw, target.boardYaw,
+        state.crashed ? 9 : target.airborne > 0 ? 22 : 18, delta);
+      const renderBodyYaw = advanceAngle(layers.bodyYaw, target.bodyYaw,
+        state.crashed ? 8 : 14, delta);
+      const fall = state.crashed
+        ? clamp(advanceSpring(layers.fall, target.fall, 7.8, delta, 0.9), 0, 1)
+        : 0;
+      if (!state.crashed) {
+        layers.fall.value = 0;
+        layers.fall.velocity = 0;
+      }
+      const fallThrow = clamp(advanceSpring(layers.fallThrow, target.fallThrow,
+        4.5, delta, 0.9), 0, 1);
+      const fallTumble = clamp(advanceSpring(layers.fallTumble, target.fallTumble,
+        6.2, delta, 0.84), -0.75, 0.75);
+      const fallBoardLift = clamp(advanceSpring(layers.fallBoard, target.fallBoardLift,
+        6.8, delta, 0.88), 0, 0.72);
+      const crashRecovery = clamp(advanceSpring(layers.recovery, target.crashRecovery,
+        3.2, delta, 0.9), 0, 1);
+      const fallBrace = clamp(advanceSpring(layers.fallBrace, target.fallBrace,
+        5.2, delta, 0.9), 0, 1);
+      const crashCollapse = clamp(advanceSpring(layers.crashCollapse, target.crashCollapse,
+        5.8, delta, 0.9), 0, 1);
+      const crashSit = clamp(advanceSpring(layers.crashSit, target.crashSit,
+        4.2, delta, 0.9), 0, 1);
+      const renderFallHeading = advanceAngle(layers.fallHeading, target.fallHeading,
+        2.6, delta, 0.96);
 
       // Shoulders open into a turn ahead of the board and counter its flicks.
       const spineTwist = advanceSpring(layers.twist,
@@ -473,24 +657,53 @@ export function createRiderAnimator() {
       if (delta > 0) style.rising = rising;
       const float = clamp(advanceLoose(layers.float, push, 2, delta, 0.45), -0.28, 0.28);
       const sway = bodyTilt - advanceSpring(layers.sway, bodyTilt, 1.9, delta, 0.5);
-      const swing = advanceSpring(layers.swing, -(boardSwing + styleYaw) * 0.5, 3, delta, 0.42);
-      const arms = armTargets({
-        airborne: target.airborne,
-        airOpen: target.airOpen,
+      const flickOpposition = clamp(-layers.boardSwing.velocity * 0.045, -0.4, 0.4);
+      const swing = advanceSpring(layers.swing,
+        -(boardSwing + styleYaw) * (0.5 - renderAirborne * 0.34) + flickOpposition,
+        2.2, delta, 0.88);
+      const wantedArms = [...armTargets({
+        airborne: renderAirborne,
+        airOpen,
         airStyle,
-        collapse: target.crashCollapse,
+        collapse: crashCollapse,
         crouch,
         drift: target.handDrift * style.ease,
         elapsed,
         float,
         lead: move.lead && { x: move.lead.x * show, y: move.lead.y * show, out: move.lead.out * show },
-        lift: target.jumpStretch,
+        lift: jumpStretch,
         speed: speedLean,
         stumble: clamp(stumble, 0, 1),
         sway,
         swing,
-        tilt: bodyTilt,
+        switchRiding: Boolean(state.switchRiding),
+        tilt: bodyTilt * (state.switchRiding ? -1 : 1),
         trail: move.trail && { x: move.trail.x * show, y: move.trail.y * show, out: move.trail.out * show },
+      })];
+      if (grab > 0) {
+        const free = wantedArms[0];
+        wantedArms[0] = Object.freeze({
+          x: free.x - grab * 0.12,
+          y: free.y - grab * 0.16,
+          out: free.out - grab * 0.03,
+        });
+      }
+      if (!style.armPose) {
+        style.armPose = wantedArms.map((arm) => ({
+          x: createSpring(arm.x),
+          y: createSpring(arm.y),
+          out: createSpring(arm.out),
+        }));
+      }
+      const arms = wantedArms.map((arm, index) => {
+        const springs = style.armPose[index];
+        const reaching = grab > 0.05 || target.handDrag > 0.45 || target.stumble > 0.35;
+        const frequency = reaching ? 4.8 : 3.25;
+        return Object.freeze({
+          x: advanceSpring(springs.x, arm.x, frequency, delta, reaching ? 0.88 : 0.56),
+          y: advanceSpring(springs.y, arm.y, reaching ? 4.3 : 3.1, delta, reaching ? 0.88 : 0.56),
+          out: advanceSpring(springs.out, arm.out, frequency, delta, reaching ? 0.88 : 0.56),
+        });
       });
 
       return Object.freeze({
@@ -499,13 +712,26 @@ export function createRiderAnimator() {
         armLag,
         arms,
         bodyTilt,
+        boardTweak,
+        boardPitch,
+        boardRoll,
+        crashRecovery,
+        crashCollapse,
+        crashSit,
         boardSwing,
         clothLag,
         crouch,
+        fall,
+        fallBoardLift,
+        fallBrace,
+        renderFallHeading,
+        fallThrow,
+        fallTumble,
         flourish: show > 0.5 ? style.active : "",
-        foreAft: clamp(target.foreAft + add("foreAft"), -1, 1),
+        foreAft,
         grab: clamp(grab, 0, 1),
         headLook,
+        handDrag,
         hipTwist,
         lean: clamp(bodyTilt / 0.78, -1.04, 1.04),
         shoulderTwist,
@@ -513,6 +739,10 @@ export function createRiderAnimator() {
         spineSide,
         spineTwist,
         stumble,
+        jumpStretch,
+        renderAirborne,
+        renderBoardYaw,
+        renderBodyYaw,
         stylePitch,
         styleRoll,
         styleYaw,

@@ -97,8 +97,18 @@ export function buildLowPolyRider(pose = {}) {
   const lean = clamp(finiteOr(pose.lean), -1, 1);
   const toeSide = pose.toeSide !== false;
   const twist = clamp(finiteOr(pose.upperBodyTwist), -1, 1);
-  const boardAngle = clamp(finiteOr(pose.boardRoll), -1.08, 1.08);
-  const boardSwing = clamp(finiteOr(pose.boardSwing), -1.8, 1.8);
+  const fall = clamp(finiteOr(pose.fall), 0, 1);
+  const fallSide = Math.sign(finiteOr(pose.fallSide)) || 1;
+  const fallTumble = clamp(finiteOr(pose.fallTumble), -1, 1);
+  const crashBoardLift = clamp(finiteOr(pose.crashBoardLift, pose.fallBoardLift), 0, 0.72);
+  // The fallback renderer has its own geometry, so it needs the same loose-board
+  // motion as the 3D rig. Otherwise a WebGL fallback shows a board nailed flat
+  // under an otherwise falling rider.
+  const crashBoardKick = clamp(crashBoardLift / 0.28, 0, 1);
+  const boardAngle = clamp(finiteOr(pose.boardRoll) +
+    fallSide * crashBoardKick * 0.5 + fallTumble * 0.18, -0.78, 0.78);
+  const boardSwing = clamp(finiteOr(pose.boardSwing) +
+    fallSide * crashBoardKick * 0.2 + fallTumble * 0.22, -1.2, 1.2);
   const bodyTilt = clamp(finiteOr(pose.bodyTilt), -0.8, 0.8);
   const hipTwist = clamp(finiteOr(pose.hipTwist), -1.2, 1.2);
   const shoulderTwist = clamp(finiteOr(pose.shoulderTwist, twist), -0.7, 0.7);
@@ -121,7 +131,8 @@ export function buildLowPolyRider(pose = {}) {
   const grab = clamp(finiteOr(pose.grab), 0, 1);
   const scarfFlutter = clamp(finiteOr(pose.scarfFlutter), -1, 1);
   const bob = finiteOr(pose.bob) * 20;
-  const boardBob = finiteOr(pose.boardBob, finiteOr(pose.bob)) * 20;
+  const boardBob = finiteOr(pose.boardBob, finiteOr(pose.bob)) * 20 -
+    crashBoardLift * 72;
   const rollSign = Math.sign(boardAngle) || 1;
   const edgeX = rollSign * 13;
   const rollWidth = Math.cos(Math.abs(boardAngle));

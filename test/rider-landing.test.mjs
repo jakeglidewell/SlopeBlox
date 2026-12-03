@@ -38,6 +38,8 @@ const ride = (initial, steps, input = {}, environment = flat) => {
   return trace;
 };
 const offLine = (state) => Math.abs(state.boardOffset) * 180 / Math.PI;
+const travelHeading = (state) => Math.atan2(state.velocity.across, state.velocity.downhill);
+const angleBetween = (left, right) => Math.abs(Math.atan2(Math.sin(left - right), Math.cos(left - right)));
 
 test("the verdict separates clean, sketchy and crashed landings", () => {
   const verdict = (angle, impact, meter = 20) =>
@@ -63,6 +65,24 @@ test("30 and 50 degrees off line stumble and ride away; 75 degrees crashes", () 
 
   assert.equal(clean.stumble, 0);
   assert.equal(sideways.crashReason, "landing-edge");
+});
+
+test("a clean landing carries momentum in the board's regular or switch direction", () => {
+  const regular = ride(falling({ boardYaw: degrees(12) }), 8).find((state) => state.grounded);
+  const switchLanding = ride(falling({ boardYaw: degrees(168) }), 8).find((state) => state.grounded);
+
+  assert.ok(angleBetween(travelHeading(regular), degrees(12)) < degrees(1),
+    "a regular landing did not leave along the nose");
+  assert.equal(switchLanding.switchRiding, true);
+  assert.ok(angleBetween(travelHeading(switchLanding), degrees(-12)) < degrees(1),
+    "a switch landing did not leave along the tail");
+});
+
+test("a board-led landing sheds sideways momentum instead of adding a velocity kick", () => {
+  const straight = ride(falling({ boardYaw: degrees(14) }), 8).find((state) => state.grounded);
+
+  assert.ok(straight.speed < 18, "the landing gained speed while redirecting momentum");
+  assert.ok(angleBetween(travelHeading(straight), degrees(14)) < degrees(1));
 });
 
 test("a stumble scrubs speed and dulls the steering for a moment", () => {
