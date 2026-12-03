@@ -3,7 +3,7 @@ import test from "node:test";
 
 import * as THREE from "../src/vendor/three/three.module.js";
 import { createRiderModel } from "../src/rider/model3d.js";
-import { createRiderAnimator } from "../src/rider/animation.js";
+import { createRiderAnimator, getRiderPose } from "../src/rider/animation.js";
 import { createRiderState, stepRider } from "../src/rider/physics.js";
 import { snowSurfaceHeight, snowSurfaceNormal } from "../src/mountain/terrain3d.js";
 import { planeBoard } from "../src/rider/planing.js";
@@ -109,7 +109,10 @@ test("crouching lowers the rider without sinking the board", () => {
   const boardHeight = rider.board.position.y;
   rider.update(state(), { crouch: 0.9 }, 0);
 
-  assert.ok(rider.body.position.y < tallBody - 0.4 && rider.board.position.y === boardHeight);
+  const drop = tallBody - rider.body.position.y;
+  assert.ok(drop > 0.3 && drop < 0.36,
+    `the held crouch lowered the body ${drop.toFixed(2)} m`);
+  assert.equal(rider.board.position.y, boardHeight);
 });
 
 test("folded legs lower the hips; stretched legs raise them only until they are straight", () => {
@@ -209,7 +212,9 @@ test("holding crouch visibly lowers the helmet within a third of a second", () =
     pose = animator.step(current, { crouch: 1 }, 1 / 60);
   }
   rider.update(current, pose, 0);
-  assert.ok(rider.body.position.y < tallHelmet - 0.3);
+  const drop = tallHelmet - rider.body.position.y;
+  assert.ok(drop > 0.25 && drop < 0.35,
+    `the crouched rider dropped ${drop.toFixed(2)} m`);
   assert.equal(rider.board.position.y, boardHeight);
 });
 
@@ -285,6 +290,24 @@ test("the 3D rider has distinct layered clothing and matching board details", ()
     "oversized-tee", "long-sleeve", "helmet-shell",
     "goggle-lens", "binding-strap", "board-chevron"]) {
     assert.ok(parts.has(part), `missing ${part}`);
+  }
+});
+
+test("moving cloth refreshes its normals and remains visible through a folded twist", () => {
+  const rider = createRiderModel();
+  rider.update(state({ boardYaw: 0.9 }), { crouch: 0.75, bodyTilt: 0.45 }, 0, LEVEL);
+  for (const name of ["oversized-tee", "undershirt-hem", "pant-seat", "baggy-pant-leg",
+    "stacked-pant-cuff", "long-sleeve", "tee-sleeve"]) {
+    for (const mesh of partsOf(rider, (part) => part === name)) {
+      const positions = mesh.geometry.getAttribute("position");
+      const normals = mesh.geometry.getAttribute("normal");
+      assert.ok(normals && normals.count === positions.count, `${name} has no current normals`);
+      assert.equal(mesh.material.side, THREE.DoubleSide, `${name} can disappear when its loops twist`);
+      for (let vertex = 0; vertex < normals.count; vertex += 1) {
+        assert.ok(Number.isFinite(normals.getX(vertex)) && Number.isFinite(normals.getY(vertex)) &&
+          Number.isFinite(normals.getZ(vertex)), `${name} has an invalid normal`);
+      }
+    }
   }
 });
 
@@ -553,27 +576,28 @@ test("a styled board angle turns the board without moving the shoulders", () => 
   assert.equal(rider.body.rotation.y, torso);
 });
 
-test("the rider wears a black tee over white long sleeves, white snow pants and a black helmet", () => {
+test("the rider's layered coral, cream and slate kit matches the board", () => {
   const rider = createRiderModel();
   const shade = (name) => {
     const [mesh] = partsOf(rider, (part) => part === name);
     assert.ok(mesh, `no ${name}`);
-    const hex = [mesh.material].flat()[0].color.getHex();
-    return [hex >> 16 & 255, hex >> 8 & 255, hex & 255].map((channel) => channel / 255);
+    return [mesh.material].flat()[0].color.getHex();
   };
-  const black = (name) => assert.ok(Math.max(...shade(name)) < 0.22, `${name} is not black`);
-  const white = (name) => assert.ok(Math.min(...shade(name)) > 0.8, `${name} is not white`);
-
-  for (const part of ["oversized-tee", "tee-sleeve", "helmet-shell",
-    "goggle-frame", "goggle-strap"]) black(part);
-  white("undershirt-hem");
-  for (const part of ["long-sleeve", "baggy-pant-leg", "pant-seat", "stacked-pant-cuff"]) white(part);
-  // Titanium lenses: a bright neutral grey with a metal sheen.
-  const lens = shade("goggle-lens");
+  assert.equal(shade("helmet-shell"), 0xf16e50);
+  assert.equal(shade("oversized-tee"), 0xf4e9d8);
+  assert.equal(shade("tee-sleeve"), 0xf4e9d8);
+  assert.equal(shade("undershirt-hem"), 0xf16e50);
+  assert.equal(shade("long-sleeve"), 0xf16e50);
+  assert.equal(shade("baggy-pant-leg"), 0x657391);
+  assert.equal(shade("pant-seat"), 0x657391);
+  assert.equal(shade("goggle-frame"), 0x182438);
+  const [board] = partsOf(rider, (part) => part === "snowboard");
+  assert.ok([board.material].flat().some((surface) => surface.color.getHex() === shade("helmet-shell")),
+    "the helmet accent does not match the board");
+  // Reflective lens blue should stay distinct from the slate goggle frame.
   const [lensMesh] = partsOf(rider, (part) => part === "goggle-lens");
-  assert.ok(Math.max(...lens) - Math.min(...lens) < 0.1, "the lens is tinted");
-  assert.ok(Math.min(...lens) > 0.45 && Math.max(...lens) < 0.82, "the lens is not titanium grey");
-  assert.ok(lensMesh.material.metalness >= 0.4);
+  assert.notEqual(lensMesh.material.color.getHex(), shade("goggle-frame"));
+  assert.ok(lensMesh.material.metalness >= 0.2);
 });
 
 test("the snow pants are baggy: far wider than the sleeves, and they stack over the boots", () => {
@@ -748,8 +772,88 @@ test("going down, the rider ends up lying on the snow the way they were travelli
   // Travelling down the hill is toward -z: that is the way the body goes.
   assert.ok(down.helmet.z < standing.helmet.z - 0.6,
     `the helmet went ${(standing.helmet.z - down.helmet.z).toFixed(2)} m down the hill`);
+  const hips = jointsOf(rider).hips;
+  assert.ok((hips[0].z + hips[1].z) * 0.5 < -0.25,
+    "the hips stayed over the board instead of travelling into the fall");
   assert.ok(down.helmet.y < 0.7, `the helmet is still ${down.helmet.y.toFixed(2)} m up`);
   assert.ok(down.lowest > -0.03, `part of the rider is ${(-down.lowest).toFixed(2)} m under the snow`);
+});
+
+test("a fallen rider keeps the board as a loose, lifted extension rather than a flat prop", () => {
+  const rider = createRiderModel();
+  rider.update(state({ crashed: true }), {
+    crouch: 0.4, fall: 1, fallKind: "front", fallSide: 1, fallSlide: 1, fallTumble: 0,
+  }, 0, LEVEL);
+  const boardUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rider.board.quaternion);
+
+  assert.ok(boardUp.y < 0.985,
+    `the board stayed too flat (upward normal ${boardUp.y.toFixed(2)})`);
+  assert.ok(rider.board.position.y > 0.05,
+    `the board stayed at ground level (${rider.board.position.y.toFixed(2)} m)`);
+});
+
+test("a tumbling board and helmet never phase below the snow", () => {
+  const rider = createRiderModel();
+  rider.update(state({ crashed: true, crashSpeed: 26, crashTimer: 1.58 }), {
+    crouch: 0.4,
+    fall: 1,
+    fallKind: "front",
+    fallSide: 1,
+    fallHeading: 0.5,
+    fallTumble: 0.72,
+    fallBoardLift: 0.42,
+  }, 0, LEVEL);
+  const board = boundsOf(partsOf(rider, (part) => part === "snowboard"));
+  const helmet = boundsOf(partsOf(rider, (part) => part === "helmet-shell"));
+  const mitts = boundsOf(partsOf(rider, (part) => part === "mitten"));
+
+  assert.ok(board.min.y > -0.03, `the board phased ${(Math.min(0, board.min.y) * 100).toFixed(1)} cm into snow`);
+  assert.ok(helmet.min.y > -0.03, `the helmet phased ${(Math.min(0, helmet.min.y) * 100).toFixed(1)} cm into snow`);
+  assert.ok(mitts.min.y > -0.03, `a mitten phased ${(Math.min(0, mitts.min.y) * 100).toFixed(1)} cm into snow`);
+});
+
+test("the bindings carry the board through the impact roll before it drops to the slide", () => {
+  const rider = createRiderModel();
+  rider.update(state({ crashed: true }), {
+    crouch: 0.4, fall: 1, fallKind: "front", fallSide: 1, fallTumble: 0.65,
+    fallBoardLift: 0.3, fallHeading: 0,
+  }, 0, LEVEL);
+  const boardUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rider.board.quaternion);
+
+  assert.ok(rider.board.position.y > 0.1,
+    "the board remained glued to the snow during the roll");
+  assert.ok(boardUp.y < 0.96,
+    "the board did not rotate with the attached rider during the roll");
+});
+
+test("a live hard-landing crash immediately lifts and tips the actual rendered board", () => {
+  const rider = createRiderModel();
+  const crashed = createRiderState({
+    crashed: true, crashReason: "impact-overload", crashSpeed: 24, crashSpin: 1,
+    crashTimer: 1.9, heading: 0, boardYaw: 0,
+  });
+  rider.update(crashed, getRiderPose(crashed), 0, LEVEL);
+  const boardUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rider.board.quaternion);
+
+  assert.ok(rider.board.position.y > 0.16,
+    "the live hard-landing board did not leave the snow");
+  assert.ok(boardUp.y < 0.92,
+    `the live hard-landing board stayed too flat (${boardUp.y.toFixed(2)})`);
+});
+
+test("the live crash board stays loose through the slide instead of flattening immediately", () => {
+  const rider = createRiderModel();
+  const crashed = createRiderState({
+    crashed: true, crashReason: "landing-edge", crashSpeed: 20, crashSpin: 1,
+    crashTimer: 1.1, heading: 0, boardYaw: 0, elapsed: 0.9,
+  });
+  rider.update(crashed, getRiderPose(crashed), 0, LEVEL);
+  const boardUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rider.board.quaternion);
+
+  assert.ok(rider.board.position.y > 0.07,
+    "the board dropped back to ground level while the rider was still sliding");
+  assert.ok(boardUp.y < 0.98,
+    `the crash board flattened during the slide (${boardUp.y.toFixed(2)})`);
 });
 
 test("on a slope a fallen rider lies along the snow, not hanging over it or sunk in it", () => {

@@ -30,6 +30,29 @@ test("hitting an obstacle makes the rider tumble and lose speed", () => {
   assert.equal(stepRider(crashed, {}, 1 / 60, { surface: "powder" }).crashed, true);
 });
 
+test("a crashed rider keeps the board coupled through the recovery", () => {
+  let state = createRiderState({ boardYaw: 0.7, heading: 0.1, speed: 22 });
+  state = crashRiderOnHazard(state, { x: 1 });
+  const lockedYaw = state.boardYaw;
+  for (let frame = 0; frame < 90; frame += 1) {
+    state = stepRider(state, {}, 1 / 60);
+    assert.ok(Math.abs(state.boardYaw - lockedYaw) < 1e-8,
+      "the board spun independently during the crash");
+  }
+});
+
+test("crash rotation carries through the spill and damps in the snow", () => {
+  let state = crashRiderOnHazard(createRiderState({ speed: 24, velocity: { across: 8, downhill: 22 } }),
+    { x: 1 });
+  const initial = Math.abs(state.crashAngularVelocity);
+  state = stepRider(state, {}, 0.18, { surface: "groomed" });
+
+  assert.ok(initial > 0.5, "the impact did not create carried rotation");
+  assert.ok(Math.abs(state.crashAngularVelocity) > 0 &&
+    Math.abs(state.crashAngularVelocity) < initial,
+  "snow contact did not damp the carried crash rotation");
+});
+
 test("snow terrain is deterministic and rougher in powder", () => {
   const position = { across: 1.25, downhill: 42 };
   const powder = sampleSnowTerrain(position, "powder");
@@ -633,6 +656,11 @@ test("a crooked but recoverable landing skids into line", () => {
   );
 
   assert.ok(!state.crashed && state.skid > 0.3);
+  assert.ok(state.landingDrift > 0,
+    "a crooked board landing did not keep control of its own yaw");
+  const settled = stepRider(state, {}, 1 / 60, { surface: "groomed" });
+  assert.ok(Math.abs(settled.boardOffset) > Math.abs(state.boardOffset) * 0.75,
+    "the grounded rider velocity snapped the landed board straight");
 });
 
 test("air steering creates a shifty without changing locked momentum", () => {

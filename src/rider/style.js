@@ -32,7 +32,7 @@ export function armTargets({
     // Getting low brings the hands forward and up off the knees; sitting back on
     // the heels brings them forward for balance; in the air they open a little.
     arm.x += lifted * 0.16 + heel * 0.22 - sway * 0.3;
-    arm.y += lifted * 0.18 + airborne * 0.08 + airOpen * 0.06 + lift * 0.08 + collapse * 0.3;
+    arm.y += lifted * 0.18 + airborne * 0.12 + airOpen * 0.08 + lift * 0.1 + collapse * 0.3;
     arm.out += lifted * 0.07 + airborne * 0.07 + airOpen * 0.1 - speed * 0.03 + collapse * 0.3;
   }
   lead.y += float;

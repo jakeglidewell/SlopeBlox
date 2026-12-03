@@ -1129,8 +1129,10 @@ export function createMountainWorld(canvas) {
         snowSurfaceHeight(targetAcross, targetDistance, state.surface) + 3.7,
         -targetDistance);
     }
-    camera.rotateZ(clamp(follow.roll || 0, -0.06, 0.06));
-    const fov = 60 + (1 - clamp(follow.zoom || 1, 0.8, 1)) * 20;
+    camera.rotateZ(clamp(follow.roll || 0, -0.085, 0.085));
+    const fov = Number.isFinite(follow.fov)
+      ? clamp(follow.fov, 58, 74)
+      : 60 + (1 - clamp(follow.zoom || 1, 0.8, 1)) * 20;
     if (Math.abs(camera.fov - fov) > 0.04) {
       camera.fov = fov;
       camera.updateProjectionMatrix();

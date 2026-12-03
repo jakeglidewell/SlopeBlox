@@ -158,6 +158,18 @@ test("a flick holds the front foot while the tail swings away", () => {
   assert.ok(tailShift > noseShift * 1.8);
 });
 
+test("a crash board visibly lifts and turns instead of staying flat on the snow", () => {
+  const flat = getPart(buildLowPolyRider(neutralPose), "board");
+  const loose = getPart(buildLowPolyRider({
+    ...neutralPose, fall: 1, fallSide: 1, fallTumble: 0.45, crashBoardLift: 0.4,
+  }), "board");
+
+  assert.ok(center(loose).y < center(flat).y - 20,
+    "the crash board did not lift above the snow line");
+  assert.ok(Math.abs(loose.points[0].x - loose.points[3].x) > 12,
+    "the crash board did not turn through the fall");
+});
+
 test("both boots stay attached to the solved legs during a board swing", () => {
   const model = buildLowPolyRider({ boardSwing: 1, crouch: 0.55, lean: 0.5 });
   for (const side of ["left", "right"]) {

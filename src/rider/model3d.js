@@ -6,42 +6,42 @@ import { REST_ARMS, SHOULDER_SPAN } from "./rig.js";
 const material = (color, roughness = 0.92, metalness = 0) =>
   new THREE.MeshStandardMaterial({ color, roughness, metalness, flatShading: true });
 
-// A black tee over a white long sleeve, white snow pants, black helmet and goggles.
+// Coral and ink park kit, with the same slate, cream, and lens-blue accents as
+// the rest of the game. The matching helmet and board read as one deliberate fit.
 const PALETTE = Object.freeze({
-  board: material(0xe76648, 0.48),
-  boardBase: material(0xe76648, 0.5),
-  boardDeck: material(0x23272e, 0.55),
-  boardGraphic: material(0xf2e8d4, 0.6),
-  boardEdge: material(0xc9d3d6, 0.4),
-  bootSole: material(0xe4e2dc, 0.8),
-  boot: material(0x16181c, 0.94),
-  binding: material(0x33373d, 0.74),
-  face: material(0xc28f70, 0.98),
-  goggles: material(0x0e0f11, 0.35),
-  goggleStrap: material(0x2a2d31, 0.9),
-  // Titanium: a bright neutral grey with a metal sheen.
-  lens: Object.assign(material(0xc4c7cb, 0.3, 0.45), { emissive: new THREE.Color(0x2c2f33) }),
-  lensTint: Object.assign(material(0x848a91, 0.26, 0.6), { emissive: new THREE.Color(0x1c1f23) }),
-  helmet: material(0x25282d, 0.5),
-  helmetTrim: material(0x0d0e10, 0.8),
-  mitt: material(0x1d2024, 0.97),
-  pants: material(0xf0f0ee, 1),
-  pantsShade: material(0xd4d6d8, 1),
-  pantsFold: material(0xe3e4e4, 1),
-  sleeve: material(0xf2f1ec, 0.98),
-  sleeveShade: material(0xdddbd3, 0.98),
-  tee: material(0x2b2e33, 0.95),
+  board: material(0xf16e50, 0.48),
+  boardBase: material(0xa94b40, 0.5),
+  boardDeck: material(0x29354e, 0.55),
+  boardGraphic: material(0xf4e9d8, 0.6),
+  boardEdge: material(0xf8fafc, 0.4),
+  bootSole: material(0xfff9ec, 0.8),
+  boot: material(0x202a40, 0.94),
+  binding: material(0x46536d, 0.74),
+  face: material(0xdca67f, 0.98),
+  goggles: material(0x182438, 0.35),
+  goggleStrap: material(0x29354e, 0.9),
+  lens: Object.assign(material(0x8ed4d9, 0.3, 0.28), { emissive: new THREE.Color(0x123b45) }),
+  lensTint: Object.assign(material(0x56aeb9, 0.26, 0.34), { emissive: new THREE.Color(0x0b252c) }),
+  helmet: material(0xf16e50, 0.5),
+  helmetTrim: material(0x29354e, 0.8),
+  mitt: material(0x202a40, 0.97),
+  pants: material(0x657391, 1),
+  pantsShade: material(0x3c4967, 1),
+  pantsFold: material(0x8794b0, 1),
+  sleeve: material(0xf16e50, 0.98),
+  sleeveShade: material(0xbc4d42, 0.98),
+  tee: material(0xf4e9d8, 0.95),
 });
 
 // Hip height over the board with the legs fully folded, and the most it can be.
-const HIP_LOWEST = 0.6;
+const HIP_LOWEST = 1.04;
 const HIP_TALLEST = 1.6;
 // Hip height standing easy. The rider rides tall, on nearly straight legs; when
 // the snow drops away further than those legs can follow, the hips come down
 // with the board rather than the legs growing.
 const HIP_STANDING = 1.56;
-/** How far a crouch lowers the hips: next to nothing standing easy, then all the way down. */
-const crouchDrop = (crouch) => Math.max(0, crouch - 0.22) ** 1.15;
+/** Keep the old suspension through a normal stance, then cap the deepest hip drop at 50 cm. */
+const crouchDrop = (crouch) => Math.min(0.5, Math.max(0, crouch - 0.22) ** 1.15);
 // The share of their length the legs straighten to on the snow, and in the air.
 const KNEE_SOFT = 0.97;
 const KNEE_STRAIGHT = 0.995;
@@ -70,7 +70,7 @@ const HIP_CLOSE = 0.2;
 const SLOPE_HIPS = 0;
 const SLOPE_LEAN = 0;
 // Radians the rider tips into a turn at full lean.
-const INCLINE = 0.62;
+const INCLINE = 0.72;
 const NECK_REACH = 1.25;
 const HEAD_QUICKNESS = 12;
 // As far round from the shoulders as the hips can turn.
@@ -425,19 +425,26 @@ const createCloth = (parent, loops, sides, surface, part) => {
   geometry.setIndex(index);
   geometry.setAttribute("position",
     new THREE.BufferAttribute(new Float32Array((corners + 2) * 3), 3));
-  const mesh = solid(geometry, surface, parent, [0, 0, 0], part);
+  // A moving tube can twist through its own frame as a joint folds. Double-sided
+  // cloth avoids the bright/dark popping that looked like holes in those turns.
+  const clothSurface = surface.clone();
+  clothSurface.side = THREE.DoubleSide;
+  const mesh = solid(geometry, clothSurface, parent, [0, 0, 0], part);
   mesh.frustumCulled = false;
   return {
     mesh,
     sides,
     shape: sides === 8 ? OCTAGON : HEXAGON,
     path: Array.from({ length: loops }, () => ({ center: new THREE.Vector3(), rx: 0.1,
-      rz: 0.1, framed: false, forward: new THREE.Vector3(), normal: new THREE.Vector3() })),
+      rz: 0.1, framed: false, forward: new THREE.Vector3(), normal: new THREE.Vector3(),
+      trail: new THREE.Vector3(), trailReady: false })),
   };
 };
 
 const drapeScratch = Object.fromEntries(["into", "out", "side", "bend", "corner"]
   .map((name) => [name, new THREE.Vector3()]));
+const clothLagScratch = new THREE.Vector3();
+const clothWindScratch = new THREE.Vector3();
 
 /** Redraw a cloth along its path. `hint` is which way the first loop faces. */
 const drape = (cloth, hint) => {
@@ -485,8 +492,38 @@ const drape = (cloth, hint) => {
   position.setXYZ(corners, path[0].center.x, path[0].center.y, path[0].center.z);
   position.setXYZ(corners + 1, path[last].center.x, path[last].center.y, path[last].center.z);
   position.needsUpdate = true;
+  // Cloth vertices move every frame. Leaving the normals from the empty starter
+  // geometry made the fabric flash under changing light and seem to phase away.
+  cloth.mesh.geometry.computeVertexNormals();
   cloth.mesh.geometry.boundingBox = null;
   cloth.mesh.geometry.boundingSphere = null;
+};
+
+// Cloth follows the joints with a little inertial delay. The hem and cuffs have
+// more freedom than the shoulder, and wind pushes the loose fabric down the hill.
+const trailCloth = (cloth, delta, heading, rush, response = 14, looseness = 0.3,
+  freeAtStart = false, maxLag = 0.055) => {
+  const { path } = cloth;
+  const travel = clothWindScratch.set(Math.sin(heading), 0, -Math.cos(heading));
+  const follow = 1 - Math.exp(-Math.max(0, delta) * response);
+  path.forEach((ring, index) => {
+    if (!delta || !ring.trailReady) {
+      ring.trail.copy(ring.center);
+      ring.trailReady = true;
+      return;
+    }
+    const progress = path.length > 1 ? index / (path.length - 1) : 1;
+    const free = freeAtStart ? 1 - progress : progress;
+    if (free <= 0.001) {
+      ring.trail.copy(ring.center);
+      return;
+    }
+    const lag = clothLagScratch.subVectors(ring.trail, ring.center);
+    lag.clampLength(0, maxLag);
+    ring.trail.lerp(ring.center, follow);
+    ring.center.addScaledVector(lag, looseness * free);
+    ring.center.addScaledVector(travel, -rush * 0.012 * free);
+  });
 };
 
 const pair = () => [new THREE.Vector3(), new THREE.Vector3()];
@@ -553,7 +590,7 @@ export function createRiderModel() {
     };
   });
   const grabAnchor = new THREE.Object3D();
-  grabAnchor.position.set(0.18, 0.12, 0.08);
+  grabAnchor.position.set(0.16, 0.12, 0.06);
   board.add(grabAnchor);
 
   const shadow = new THREE.Mesh(
@@ -608,19 +645,32 @@ export function createRiderModel() {
     const downhill = finiteOr(state.position?.downhill);
     const air = Math.max(0, finiteOr(state.air));
     const heading = finiteOr(state.heading);
-    const boardYaw = finiteOr(pose.boardYaw, finiteOr(state.boardYaw, heading));
-    const boardTweak = air > 0.02
+    const boardYaw = finiteOr(pose.renderBoardYaw,
+      finiteOr(pose.boardYaw, finiteOr(state.boardYaw, heading)));
+    const visibleAir = clamp(finiteOr(pose.renderAirborne,
+      finiteOr(pose.airborne, clamp(air / 0.25, 0, 1))), 0, 1);
+    const boardTweak = visibleAir > 0.02
       ? clamp(finiteOr(pose.boardTweak), -1.35, 1.35) : 0;
     // A touch of board angle the rider adds for style; it never steers.
     const styleYaw = clamp(finiteOr(pose.styleYaw), -0.4, 0.4);
-    const bodyYaw = finiteOr(pose.bodyYaw, finiteOr(state.torsoYaw, heading));
+    const bodyYaw = finiteOr(pose.renderBodyYaw,
+      finiteOr(pose.bodyYaw, finiteOr(state.torsoYaw, heading)));
     const jumpStretch = clamp(finiteOr(pose.jumpStretch), 0, 1);
-    const grab = clamp(finiteOr(pose.grab), 0, 1) * (1 - finiteOr(pose.fall));
+    const grab = clamp(finiteOr(pose.grab), 0, 1) * clamp(air / 0.12, 0, 1) *
+      (1 - finiteOr(pose.fall));
     const stumble = clamp(finiteOr(pose.stumble), 0, 1);
     // How far down the rider is in a fall (1 is flat on the snow), and how they
     // went: thrown onto their "front" or "back", or sat down ("sit").
     const fall = clamp(finiteOr(pose.fall), 0, 1);
+    const fallBrace = clamp(finiteOr(pose.fallBrace, fall), 0, 1);
     const fallKind = ["back", "sit"].includes(pose.fallKind) ? pose.fallKind : "front";
+    const fallSide = Math.sign(finiteOr(pose.fallSide)) || 1;
+    const fallThrow = clamp(finiteOr(pose.fallThrow, fall), 0, 1);
+    const fallYawCarry = clamp(finiteOr(pose.fallYawCarry), 0, 0.99);
+    const recovery = clamp(finiteOr(pose.crashRecovery), 0, 1);
+    const fallSlide = clamp(finiteOr(pose.fallSlide), 0, 1);
+    const fallTumble = clamp(finiteOr(pose.fallTumble), -0.75, 0.75);
+    const fallBoardLift = clamp(finiteOr(pose.fallBoardLift), 0, 0.72);
     const down = fall * fall * (3 - 2 * fall);
     // Which side of the line of travel the toes are on: +1 riding regular, -1
     // riding switch, passing through 0 with the board square across the hill.
@@ -640,12 +690,14 @@ export function createRiderModel() {
     const legFold = clamp(-legOffset / LEG_COMPRESS, 0, 1);
     const snowResponse = clamp(finiteOr(pose.snowResponse), 0, 1);
     // How high the rider stands before the legs work: leg travel comes on top.
-    const hipHeight = clamp(HIP_STANDING - crouchDrop(crouch) + jumpStretch * 0.22 -
-      snowResponse * (air > 0 ? 0 : 0.08) - grab * 0.18 - drag * 0.06 +
+    const hipHeight = clamp(HIP_STANDING - crouchDrop(crouch) + jumpStretch * 0.22 +
+      grab * 0.02 - snowResponse * (air > 0 ? 0 : 0.08) - drag * 0.06 +
       clamp(finiteOr(pose.spray), 0, 1) * 0.05,
     HIP_LOWEST, HIP_TALLEST);
     const ridingHeight = groundHeight + air;
     const normalY = Math.max(0.2, finiteOr(groundNormal.y, 1));
+    const snowAt = (point) => groundHeight -
+      (finiteOr(groundNormal.x) * point.x + finiteOr(groundNormal.z, -0.35) * point.z) / normalY;
     const carried = Number.isFinite(plane?.height);
     // Without a planing line the board lies on the snow under the rider: tipped
     // nose-up by how the snow rises toward its nose, and toe-edge-up by how it
@@ -681,20 +733,80 @@ export function createRiderModel() {
     // On the snow the board sits where the snow carries it; leaving it, it eases
     // up to the rider's own height.
     const lifted = clamp(air / 0.3, 0, 1);
-    board.position.set(0, (carried
-      ? plane.height + air + (groundHeight - plane.height) * lifted : ridingHeight) + 0.035, 0);
+    const crashHeading = finiteOr(pose.renderFallHeading, finiteOr(pose.fallHeading, heading));
+    // The crash board remains bound to the rider's boots. The caught edge is a
+    // brief pivot, not a free-floating prop: the far edge rises, then the board
+    // comes down with the rider into the slide.
+    const crashAge = state.crashed
+      ? clamp(2 - finiteOr(state.crashTimer), 0, 2)
+      : 0;
+    const crashEnergy = clamp((finiteOr(state.crashSpeed, finiteOr(state.speed)) - 6) / 22, 0, 1);
+    // The binding tug has one smooth beat. It never keeps rotating once the
+    // rider has hit the snow, which is what makes a board feel attached.
+    const crashTumble = state.crashed
+      ? Math.sin(clamp(crashAge / (0.55 + crashEnergy * 0.18), 0, 1) * Math.PI / 2)
+      : 0;
+    const crashHold = state.crashed
+      ? clamp((finiteOr(state.crashTimer) - 0.35) / 1.55, 0, 1) * (1 - recovery)
+      : 0;
+    const crashBindingLift = state.crashed
+      ? clamp(fallBoardLift * 0.24 + down * (0.025 + crashEnergy * 0.055) *
+        (1 - recovery * 0.6), 0, 0.17)
+      : 0;
+    const ridingBoardRoll = clamp(-finiteOr(pose.boardRoll) * toes + skidRoll - clamp(finiteOr(pose.styleRoll), -0.3, 0.3) +
+      (air > 0.02 ? takeoffRoll : slopeRoll), -1.1, 1.1);
+    // The board catches an edge at impact, then returns most of the way toward
+    // its base for the slide. The numbers are deliberately constrained: a
+    // snowboard can lever around an edge, but the bindings prevent a helicopter.
+    const caughtEdge = (1 - fallSlide) * (fallKind === "sit" ? 0.12 : 0.3);
+    const boardKick = clamp(crashBindingLift / 0.16, 0, 1);
+    const boardWobble = Math.sin(finiteOr(state.elapsed) * 13 + fallSide * 0.7) *
+      crashHold * 0.035;
+    const crashBoardRoll = clamp(fallSide * down * (0.08 + caughtEdge) +
+      fallTumble * 0.14 + fallSide * boardKick * 0.48 +
+      fallSide * crashTumble * (0.14 + crashEnergy * 0.12) + boardWobble, -0.72, 0.72);
+    const crashBoardPitch = (fallKind === "sit" ? -0.05
+      : (fallKind === "front" ? 0.12 : -0.12)) * down * (1 - fallSlide * 0.8) +
+      fallTumble * 0.12 + (fallKind === "front" ? 1 : -1) *
+        boardKick * 0.28 +
+      // A direct front impact pivots around the nose, bringing the board's tail
+      // up with the rider instead of pinning it beneath a faceplant.
+      (!caughtEdge && fallKind === "front" ? down * 0.28 * (1 - fallSlide * 0.5) : 0) +
+      boardWobble * 0.3;
+    // Lift the board's centre only by the distance created when it pivots around
+    // its snow-side edge. This makes the board visibly unlevel without levitating.
+    const edgePivotLift = 0.16 * Math.sin(Math.abs(crashBoardRoll));
+    const nosePivotLift = 0.22 * Math.sin(Math.abs(crashBoardPitch));
+    const boardTrail = crashBindingLift * (fallKind === "front" ? 0.22 : -0.16);
+    board.position.set(
+      Math.sin(crashHeading) * boardTrail,
+      (carried ? plane.height + air + (groundHeight - plane.height) * lifted : ridingHeight) +
+        0.035 + crashBindingLift + edgePivotLift + nosePivotLift +
+        (state.crashed ? 0 : clamp(air / 0.15, 0, 1) * grab * 0.72),
+      -Math.cos(crashHeading) * boardTrail,
+    );
     board.rotation.set(
       // Everything that lifts "the front" of the board lifts the end going first:
       // the nose riding regular, the tail riding switch.
       clamp((air > 0.02 ? takeoffPitch : slopePitch) + toes * (noseFloat +
         finiteOr(pose.boardPitch) + finiteOr(pose.press) * 0.15 +
-        clamp(finiteOr(pose.stylePitch), -0.25, 0.25)), -0.8, 0.8),
+        clamp(finiteOr(pose.stylePitch), -0.25, 0.25)) + crashBoardPitch, -0.8, 0.8),
       -boardYaw - boardTweak - styleYaw,
       // The edge inside the turn bites and the outside one lifts clear. Toes are
       // on the +x edge, so a toe-side roll tips that edge down into the snow.
-      clamp(-finiteOr(pose.boardRoll) * toes + skidRoll - clamp(finiteOr(pose.styleRoll), -0.3, 0.3) +
-        (air > 0.02 ? takeoffRoll : slopeRoll), -1.1, 1.1),
+      clamp(ridingBoardRoll + crashBoardRoll, -0.82, 0.82),
     );
+    // Resolve the actual board volume against the slope before the legs solve.
+    // A lifted crash board may clear the snow, but none of its four contact
+    // corners may tunnel through it and leave a visually impossible phasing cut.
+    if (state.crashed || air > 0.02) {
+      let boardClearance = Infinity;
+      for (const [x, z] of [[-0.16, -1.02], [0.16, -1.02], [-0.16, 1.02], [0.16, 1.02]]) {
+        v.point.set(x, -0.045, z).applyQuaternion(board.quaternion).add(board.position);
+        boardClearance = Math.min(boardClearance, v.point.y - snowAt(v.point));
+      }
+      if (boardClearance < -0.012) board.position.y += -0.012 - boardClearance;
+    }
     const flex = clamp(finiteOr(pose.boardFlex), 0, 1);
     // Loaded, the board bows: both tips lift a little more, the same amount.
     tips[0].rotation.x = flex * 0.1;
@@ -724,15 +836,67 @@ export function createRiderModel() {
     body.quaternion.copy(q.lean).multiply(q.slope).multiply(q.turn);
     // The lean back up the hill is from the waist: the hips stay with the legs.
     q.hips.setFromAxisAngle(ACROSS, -pitch * SLOPE_HIPS).premultiply(q.lean).multiply(q.turn);
+    // A crash is not a rigid-body somersault around the board. The bindings keep
+    // the board on the snow while the hips collapse toward it and the torso rolls
+    // down independently. This keeps knees, hands, and board in a human pose.
+    q.fall.identity();
+    if (down > 0) {
+      const thrownAt = finiteOr(pose.renderFallHeading, finiteOr(pose.fallHeading, heading));
+      v.thrown.set(Math.sin(thrownAt), 0, -Math.cos(thrownAt));
+      v.front.copy(ACROSS).applyQuaternion(body.quaternion).setY(0).normalize();
+      const facing = fallKind === "back" ? -1 : 1;
+      const turn = fallKind === "sit" ? 0 : Math.atan2(
+        v.front.z * v.thrown.x * facing - v.front.x * v.thrown.z * facing,
+        (v.front.x * v.thrown.x + v.front.z * v.thrown.z) * facing,
+      );
+      // The torso keeps its incoming yaw through the spill. Sliding direction
+      // and body direction are allowed to differ; turning the torso to match
+      // the slide is the robotic snap-to-straight players can immediately see.
+      q.spin.setFromAxisAngle(UP, turn * down * (1 - fallYawCarry));
+      const grade = -(finiteOr(groundNormal.x) * v.thrown.x +
+        finiteOr(groundNormal.z, -0.35) * v.thrown.z) / normalY;
+      // A seated overload stays almost upright on its heels. Front/back falls
+      // settle chest- or back-down along the slope, with a brief speed-driven
+      // pitch that dies away before the slide.
+      const over = fallKind === "sit"
+        // An overload puts the rider on their heels; it is a seated slide, not
+        // a miniature backflip. The folded spine supplies the lean here.
+        ? 0
+        : Math.PI / 2 - Math.atan(grade) - 0.1;
+      v.tumble.crossVectors(UP, v.thrown).normalize();
+      q.fall.setFromAxisAngle(v.tumble, over * down + fallTumble).multiply(q.spin);
+      body.quaternion.premultiply(q.fall);
+      q.hips.premultiply(q.fall);
+    }
     // The hips swing in over the edge on legs that keep their bend.
     v.upright.set(0, Math.cos(pitch * SLOPE_HIPS), -Math.sin(pitch * SLOPE_HIPS));
     const standAt = (height) => {
       body.position.copy(v.upright).multiplyScalar(height / v.upright.y)
         .applyQuaternion(q.lean)
-        .addScaledVector(v.offset.copy(v.nose).setY(0), finiteOr(pose.foreAft) * 0.08 * toes);
+        .addScaledVector(v.offset.copy(v.nose).setY(0), finiteOr(pose.foreAft) * 0.08 * toes)
+        .addScaledVector(v.right, Math.sign(lean) * finiteOr(pose.hipCountershift) * (1 - down));
       body.position.y += ridingHeight;
     };
-    standAt(hipHeight);
+    // The legs lengthen through the initial roll as the board is pulled after the
+    // rider, then fold into a safe slide. They should not behave like springs
+    // permanently squashing under a board nailed to the snow.
+    const tumbleLegReach = Math.min(0.22, Math.abs(fallTumble) * 0.18 + fallBoardLift * 0.16);
+    const fallenHipHeight = (fallKind === "sit" ? 0.5 : fallKind === "front" ? 0.46 : 0.52) +
+      tumbleLegReach;
+    // Roll up through a usable kneel before standing. This lengthens the legs in
+    // a deliberate second stage instead of reversing a crumpled fall pose.
+    const kneelingHipHeight = Math.max(fallenHipHeight, hipHeight * 0.76);
+    const recoveryHipHeight = fallenHipHeight +
+      (kneelingHipHeight - fallenHipHeight) * recovery;
+    standAt(hipHeight + (recoveryHipHeight - hipHeight) * down);
+    if (down > 0) {
+      // The hips leave the board's centre before the torso reaches the snow. A
+      // front edge catch carries them down the hill; a heel-side fall sends them
+      // back over the tail. This is what stops the fall reading as a bow.
+      const throwDistance = fallKind === "front" ? 0.62
+        : fallKind === "back" ? -0.46 : -0.12;
+      body.position.addScaledVector(v.thrown, throwDistance * fallThrow * down);
+    }
 
     // Hips follow the board as far as a spine twists; the shoulders stay quiet.
     const swing = Number.isFinite(pose.hipTwist) ? pose.hipTwist
@@ -747,16 +911,23 @@ export function createRiderModel() {
     const spraying = clamp(finiteOr(pose.spray), 0, 1) * (1 - down);
     // (All the way down, the chest comes over the knees: that is how the rider
     // ducks under something.)
-    let hinge = clamp((0.08 + crouch * 0.4 + Math.max(0, crouch - 0.7) + legFold * 0.14 -
-      spraying * 0.08) * (1 - toeSide * 0.7) -
-      toeSide * 0.12 + heelSide * 0.38 + grab * 0.6 + drag * 0.1 * facingSnow - jumpStretch * 0.16 +
+    const duckHinge = clamp((crouch - 0.6) / 0.26, 0, 1) * 0.56 *
+      (1 - clamp(air / 0.25, 0, 1));
+    let hinge = clamp((0.08 + crouch * 0.4 + Math.max(0, crouch - 0.7) + legFold * 0.14 +
+      duckHinge - spraying * 0.08) * (1 - toeSide * 0.7) -
+      toeSide * 0.12 + heelSide * 0.38 + grab * 0.04 + drag * 0.1 * facingSnow - jumpStretch * 0.16 +
       stumble * 0.12 * (1 - down) + finiteOr(pose.spineHinge), -0.3, 1.35);
-    // Thrown down, the body lies long; sat down, it stays folded over the knees.
-    hinge += ((fallKind === "sit" ? 1.25 : fallKind === "back" ? 0.12 : 0.3) - hinge) * down;
+    // Thrown down, the body lands long; only a seated overload folds over the
+    // knees. Keeping front/back falls straight prevents the familiar robot bow.
+    const impactHinge = fallKind === "sit" ? 1.25 : fallKind === "back" ? 0.04 : -0.06;
+    hinge += (impactHinge - hinge) * down;
+    // On the way up the rider plants their weight over bent knees, then opens the
+    // chest only once the board has come back under them.
+    hinge += (0.82 - hinge) * recovery * down * (1 - recovery * 0.5);
     // Folding at the waist carries an open chest partly down the hill; the chest
     // tips back toward the uphill shoulder just enough to take that out. Uphill is
     // the tail riding regular, the nose riding switch.
-    const sideBend = grab * 0.34 + finiteOr(pose.spineSide) +
+    const sideBend = grab * 0.12 + finiteOr(pose.spineSide) +
       toes * hinge * 0.45 * (1 - down) * (1 - clamp(air / 0.3, 0, 1));
     const fold = () => {
       pelvis.rotation.set(0,
@@ -801,15 +972,14 @@ export function createRiderModel() {
     // Reaching for the board folds the rider down to it rather than growing the arm.
     if (grab > 0) {
       v.anchor.copy(grabAnchor.position).applyQuaternion(board.quaternion).add(board.position);
+      const grabHingeLimit = hinge + 0.1 * grab;
       for (let pass = 0; pass < 4; pass += 1) {
         const short = joints.shoulders[1].distanceTo(v.anchor) - ARM * FULL_REACH * 0.99;
-        if (short <= 0 || hinge >= 1.5) break;
-        hinge = Math.min(1.5, hinge + short * 1.8 * grab);
+        if (short <= 0 || hinge >= grabHingeLimit) break;
+        hinge = Math.min(grabHingeLimit, hinge + short * 1.2 * grab);
         fold();
       }
     }
-    const snowAt = (point) => groundHeight -
-      (finiteOr(groundNormal.x) * point.x + finiteOr(groundNormal.z, -0.35) * point.z) / normalY;
     // The same for a hand laid on the snow, but only once the rider commits to it:
     // a hand that is merely held low never pulls the body down after it.
     const laidDown = clamp((drag - 0.7) / 0.3, 0, 1) * facingSnow;
@@ -872,15 +1042,15 @@ export function createRiderModel() {
       const loops = [
         ["waist", 0, 0.14, 0.13, 0, 0, 0],
         ["hip", 0, 0.166, 0.152, 0, 0, 0],
-        [v.thigh, 0.34, 0.17, 0.16, 0.04, 0.012, 0.3],
-        [v.thigh, 0.66, 0.168, 0.16, 0.034, 0.014, 0.5],
-        ["above", 0, 0.166, 0.164, 0.02, 0.014, 0.6],
-        ["knee", 0, 0.164, 0.168, 0.012, 0.016, 0.65],
-        ["below", 0, 0.168, 0.166, 0.016, 0.02, 0.75],
-        [v.shin, 0.45, 0.174, 0.168, 0.02, 0.03, 0.9],
-        [v.shin, 0.7, 0.176, 0.17, 0.012, 0.04, 1],
-        [v.shin, 0.95, 0.178, 0.172, 0, 0.034, 0.85],
-        [v.shin, 1.03, 0.176, 0.17, 0, 0.03, 0.8],
+        [v.thigh, 0.34, 0.19, 0.178, 0.045, 0.012, 0.28],
+        [v.thigh, 0.66, 0.188, 0.18, 0.038, 0.014, 0.38],
+        ["above", 0, 0.184, 0.182, 0.02, 0.014, 0.32],
+        ["knee", 0, 0.18, 0.184, 0.012, 0.016, 0.22],
+        ["below", 0, 0.184, 0.182, 0.016, 0.02, 0.3],
+        [v.shin, 0.45, 0.192, 0.184, 0.02, 0.03, 0.34],
+        [v.shin, 0.7, 0.194, 0.186, 0.012, 0.04, 0.3],
+        [v.shin, 0.95, 0.198, 0.19, 0, 0.034, 0.12],
+        [v.shin, 1.03, 0.196, 0.188, 0, 0.03, 0.08],
       ];
       loops.forEach(([where, along, rx, rz, sag, blown, loose], at) => {
         const center = path[at].center;
@@ -905,10 +1075,10 @@ export function createRiderModel() {
         const behind = leg.trail[at];
         if (delta > 0) {
           v.offset.copy(center);
-          behind.lerp(center, 1 - Math.exp(-delta * 22));
+          behind.lerp(center, 1 - Math.exp(-delta * 16));
           v.limb.subVectors(behind, center).multiplyScalar(loose);
-          if (v.limb.length() > 0.08) v.limb.setLength(0.08);
-          center.add(v.limb);
+          if (v.limb.length() > 0.055) v.limb.setLength(0.055);
+          center.addScaledVector(v.limb, 1.2);
           // What is remembered stays tied to the bone, not to the drawn cloth.
           behind.sub(v.offset).clampLength(0, 0.3).add(v.offset);
         } else {
@@ -918,7 +1088,7 @@ export function createRiderModel() {
         if (bone) {
           v.side.crossVectors(v.travel, bone);
           center.addScaledVector(v.side,
-            Math.sin(clock * 11 - at * 0.9 + side * 2.4) * 0.006 * rush * loose);
+            Math.sin(clock * 6 - at * 0.52 + side * 2.4) * 0.016 * rush * loose);
         }
         path[at].rx = rx;
         path[at].rz = rz;
@@ -926,9 +1096,9 @@ export function createRiderModel() {
       });
       drape(leg.cloth, v.toe);
       // The cuff pools on the boot.
-      loop(leg.cuff, 0, v.offset.copy(path[8].center).lerp(path[9].center, 0.5), 0.186, 0.18);
-      loop(leg.cuff, 1, path[10].center, 0.2, 0.192);
-      loop(leg.cuff, 2, v.offset.copy(path[10].center).addScaledVector(v.shin, 0.075), 0.194, 0.184);
+      loop(leg.cuff, 0, v.offset.copy(path[8].center).lerp(path[9].center, 0.5), 0.204, 0.195);
+      loop(leg.cuff, 1, path[10].center, 0.214, 0.205);
+      loop(leg.cuff, 2, v.offset.copy(path[10].center).addScaledVector(v.shin, 0.075), 0.21, 0.2);
       drape(leg.cuff, v.toe);
       const length = leg.pocket.scale.y;
       aim(leg.pocket, hip, knee, v.toe);
@@ -943,12 +1113,12 @@ export function createRiderModel() {
       const riding = pose.arms?.[side] ?? REST_ARMS[side];
       // Going down the hands go out to meet the snow: ahead of the chest, out
       // behind, or down beside the hips.
-      const braced = fallKind === "back" ? { x: -0.2, y: -0.12, out: 0.44 }
-        : fallKind === "sit" ? { x: -0.12, y: -0.5, out: 0.32 } : { x: 0.4, y: 0.1, out: 0.24 };
-      const rest = down > 0 ? {
-        x: finiteOr(riding.x) + (braced.x - finiteOr(riding.x)) * down,
-        y: finiteOr(riding.y) + (braced.y - finiteOr(riding.y)) * down,
-        out: finiteOr(riding.out) + (braced.out - finiteOr(riding.out)) * down,
+      const braced = fallKind === "back" ? { x: -0.42 - fallSlide * 0.08, y: -0.2, out: 0.5 }
+        : fallKind === "sit" ? { x: -0.12, y: -0.5, out: 0.32 } : { x: 0.72, y: -0.2, out: 0.34 };
+      const rest = fallBrace > 0 ? {
+        x: finiteOr(riding.x) + (braced.x - finiteOr(riding.x)) * fallBrace,
+        y: finiteOr(riding.y) + (braced.y - finiteOr(riding.y)) * fallBrace,
+        out: finiteOr(riding.out) + (braced.out - finiteOr(riding.out)) * fallBrace,
       } : riding;
       const reaching = side === 1 ? grab : 0;
       const dragging = side === dragHand ? drag : 0;
@@ -982,6 +1152,7 @@ export function createRiderModel() {
       loop(arm.tee, 1, v.offset.copy(shoulder).addScaledVector(v.limb, 0.09), 0.104, 0.104);
       loop(arm.tee, 2, v.offset.copy(shoulder).addScaledVector(v.limb, 0.2)
         .addScaledVector(hangOff(v.limb, v.down), 0.012), 0.112, 0.112);
+      trailCloth(arm.tee, delta, heading, rush, 18, 0.18, false, 0.035);
       drape(arm.tee, v.front);
       loop(arm.sleeve, 0, v.offset.copy(shoulder).addScaledVector(v.limb, 0.14), 0.08, 0.08);
       loop(arm.sleeve, 1, v.offset.copy(shoulder).addScaledVector(v.limb, 0.29), 0.078, 0.078);
@@ -995,6 +1166,7 @@ export function createRiderModel() {
         .addScaledVector(hangOff(v.reach, v.down), 0.014), 0.071, 0.071);
       loop(arm.sleeve, 5, v.offset.copy(v.wrist).addScaledVector(v.reach, -0.04), 0.064, 0.064);
       loop(arm.sleeve, 6, v.wrist, 0.058, 0.058);
+      trailCloth(arm.sleeve, delta, heading, rush, 16, 0.22, false, 0.04);
       drape(arm.sleeve, v.front);
       const mittLength = arm.mitt.scale.y;
       aim(arm.mitt, elbow, hand, v.front);
@@ -1023,56 +1195,50 @@ export function createRiderModel() {
       .addScaledVector(v.pelvisUp, height).addScaledVector(v.pelvisFront, forward);
     const chestPoint = (height, forward = 0) =>
       v.wrist.set(forward, height, 0).applyQuaternion(q.chest).add(v.waist);
-    loop(shirt, 0, pelvisPoint(hemAt), 0.24, 0.305, q.pelvis);
-    loop(shirt, 1, pelvisPoint(0.04), 0.232, 0.296, q.pelvis);
-    loop(shirt, 2, v.waist, 0.208, 0.274, q.middle);
-    loop(shirt, 3, chestPoint(0.13), 0.186, 0.25, q.chest);
-    loop(shirt, 4, chestPoint(0.3, 0.008), 0.19, 0.262, q.chest);
-    loop(shirt, 5, chestPoint(0.455), 0.166, 0.26, q.chest);
+    loop(shirt, 0, pelvisPoint(hemAt), 0.218, 0.266, q.pelvis);
+    loop(shirt, 1, pelvisPoint(0.04), 0.214, 0.26, q.pelvis);
+    loop(shirt, 2, v.waist, 0.194, 0.238, q.middle);
+    loop(shirt, 3, chestPoint(0.13), 0.178, 0.23, q.chest);
+    loop(shirt, 4, chestPoint(0.3, 0.008), 0.182, 0.242, q.chest);
+    loop(shirt, 5, chestPoint(0.455), 0.158, 0.238, q.chest);
     loop(shirt, 6, chestPoint(0.548, -0.008), 0.1, 0.168, q.chest);
+    trailCloth(shirt, delta, heading, rush, 12, 0.24, true, 0.035);
     drape(shirt, v.front);
-    loop(undershirt, 0, pelvisPoint(hemAt - 0.06), 0.234, 0.299, q.pelvis);
-    loop(undershirt, 1, pelvisPoint(hemAt + 0.02), 0.234, 0.299, q.pelvis);
+    loop(undershirt, 0, pelvisPoint(hemAt - 0.06), 0.21, 0.258, q.pelvis);
+    loop(undershirt, 1, pelvisPoint(hemAt + 0.02), 0.21, 0.258, q.pelvis);
     drape(undershirt, v.front);
 
     if (down > 0) {
-      // The rider goes over about the board, the way they were thrown, turning as
-      // they go so that they land on their front or their back, and comes to rest
-      // lying along the snow. Sat down, they only rock back onto their heels.
-      const thrownAt = finiteOr(pose.fallHeading, heading);
-      v.thrown.set(Math.sin(thrownAt), 0, -Math.cos(thrownAt));
-      v.point.copy(v.front).setY(0).normalize();
-      // Sitting down rocks them back over the heel edge, along the board.
-      if (fallKind === "sit") v.thrown.copy(v.toe).setY(0).normalize().negate();
-      const facing = fallKind === "back" ? -1 : 1;
-      const turn = fallKind === "sit" ? 0 : Math.atan2(
-        v.point.z * v.thrown.x * facing - v.point.x * v.thrown.z * facing,
-        (v.point.x * v.thrown.x + v.point.z * v.thrown.z) * facing);
-      q.spin.setFromAxisAngle(UP, turn * down);
-      // How the snow falls away in the direction they went.
-      const grade = -(finiteOr(groundNormal.x) * v.thrown.x +
-        finiteOr(groundNormal.z, -0.35) * v.thrown.z) / normalY;
-      const over = fallKind === "sit" ? 1.15 - Math.atan(grade) : Math.PI / 2 - Math.atan(grade) - 0.1;
-      v.tumble.crossVectors(UP, v.thrown).normalize();
-      q.fall.setFromAxisAngle(v.tumble, over * down).multiply(q.spin);
-      rig.quaternion.copy(q.fall);
-      rig.position.copy(board.position).applyQuaternion(q.fall).negate().add(board.position);
-      // Rest on the snow: nothing under it, and once down nothing hanging over it.
+      // Rest the articulated body on the snow. During a spill the board is in
+      // the air with the bindings, so it must not lift the whole rider back off
+      // the snow through this contact correction.
       let lowest = Infinity;
-      for (const pair of Object.values(joints)) {
+      for (const [name, pair] of Object.entries(joints)) {
+        const radius = name === "hands" ? 0.1
+          : name === "elbows" || name === "ankles" ? 0.075
+            : name === "knees" ? 0.12
+              : name === "hips" || name === "shoulders" ? 0.14 : 0;
         for (const joint of pair) {
-          v.point.copy(joint).applyQuaternion(q.fall).add(rig.position);
-          lowest = Math.min(lowest, v.point.y - snowAt(v.point));
+          lowest = Math.min(lowest, joint.y - snowAt(joint) - radius);
         }
       }
-      // The board comes over with them. It is the body that rests on the snow; a
-      // tip of the board may dig into the powder, but only so far.
-      for (const [x, z] of [[0.2, 0.97], [-0.2, 0.97], [0.2, -0.97], [-0.2, -0.97]]) {
-        v.point.set(x, 0.07, z).applyQuaternion(board.quaternion).add(board.position)
-          .applyQuaternion(q.fall).add(rig.position);
-        lowest = Math.min(lowest, v.point.y - snowAt(v.point) + 0.3);
+      // Joint-only contact misses the soft volumes between the skeleton: the
+      // helmet and torso could visibly pass into a slope while all their anchor
+      // points still cleared it. Keep those contact volumes above the snow too.
+      lowest = Math.min(lowest, body.position.y - snowAt(body.position));
+      lowest = Math.min(lowest, v.waist.y - snowAt(v.waist));
+      v.point.set(0, NECK_HEIGHT + 0.12, 0).applyQuaternion(q.chest).add(v.waist);
+      // The head contact point is its centre, not its bottom shell.
+      lowest = Math.min(lowest, v.point.y - snowAt(v.point) - 0.13);
+      if (crashBindingLift < 0.04) {
+        // Riding contact only: the board can edge slightly into soft snow but
+        // should never be dragged through it by the torso's correction.
+        for (const [x, z] of [[0.2, 0.97], [-0.2, 0.97], [0.2, -0.97], [-0.2, -0.97]]) {
+          v.point.set(x, 0.07, z).applyQuaternion(board.quaternion).add(board.position);
+          lowest = Math.min(lowest, v.point.y - snowAt(v.point) + 0.3);
+        }
       }
-      rig.position.y += Math.max(0.03 - lowest, (0.12 - lowest) * down);
+      rig.position.y += Math.max(0.03 - lowest, (0.1 - lowest) * down);
     }
 
     shadow.position.set(0.13, groundHeight + 0.024, 0.13);

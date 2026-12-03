@@ -215,6 +215,11 @@ export function createRiderState(overrides = {}) {
     crouchPressedAge: Math.max(0, finiteOr(overrides.crouchPressedAge, 10)),
     crashed: Boolean(overrides.crashed),
     crashReason: overrides.crashReason ?? null,
+    // Kept from the instant of impact so the visual crash can tell a slow spill
+    // from a high-speed edge catch after the rider has already scrubbed speed.
+    crashSpeed: Math.max(0, finiteOr(overrides.crashSpeed, 0)),
+    // Rotation carried by the actual impact, then bled off by snow contact.
+    crashAngularVelocity: finiteOr(overrides.crashAngularVelocity, 0),
     crashSpin: finiteOr(overrides.crashSpin, 0),
     crashTimer: Math.max(0, finiteOr(overrides.crashTimer, 0)),
     edge: clamp(finiteOr(overrides.edge, 0), -1, 1),
@@ -232,6 +237,8 @@ export function createRiderState(overrides = {}) {
     hillRate: Number.isFinite(overrides.hillRate) ? overrides.hillRate : null,
     impactMeter: clamp(finiteOr(overrides.impactMeter, 0), 0, 100),
     landingImpact: Math.max(0, finiteOr(overrides.landingImpact, 0)),
+    // Brief board-led drift after an air tweak touches down.
+    landingDrift: Math.max(0, finiteOr(overrides.landingDrift, 0)),
     lean: clamp(finiteOr(overrides.lean, overrides.edge ?? 0), -1, 1),
     // Legs: 0 is the neutral stance, negative compressed, positive extended.
     legOffset: clamp(finiteOr(overrides.legOffset, 0), -LEG_COMPRESS, LEG_REACH),
@@ -311,6 +318,8 @@ export function crashRiderOnHazard(state, hazard = {}) {
     compression: 1,
     crashed: true,
     crashReason: "hazard",
+    crashSpeed: state.speed,
+    crashAngularVelocity: spin * clamp(0.7 + state.speed * 0.075, 0.7, 3.4),
     crashSpin: spin,
     crashTimer: CRASH_RECOVERY,
     grounded: true,
@@ -355,9 +364,13 @@ const stepCrashedRider = (state, delta, slopeGrade, surface, environment) => {
   const heading = Math.atan2(velocity.across, velocity.downhill);
   const crashTimer = Math.max(0, state.crashTimer - delta);
   const recovered = crashTimer <= 0;
-  const boardYaw = recovered
-    ? heading + (state.switchRiding ? Math.PI : 0)
-    : normalizeAngle(state.boardYaw + state.crashSpin * 2.3 * delta);
+  const crashAngularVelocity = recovered ? 0 : state.crashAngularVelocity * Math.exp(
+    -(surface === "powder" ? 4.8 : surface === "ice" ? 1.6 : 3.2) * delta,
+  );
+  // The board stays coupled to the rider through a slide and recovery. Forcing it
+  // to spin back toward the fall line made the rig corkscrew like a robot.
+  // Once upright, ordinary steering brings it back under the line naturally.
+  const boardYaw = state.boardYaw;
 
   return freezeState({
     ...state,
@@ -373,6 +386,8 @@ const stepCrashedRider = (state, delta, slopeGrade, surface, environment) => {
     compression: state.compression * Math.exp(-5 * delta),
     crashed: !recovered,
     crashReason: recovered ? null : state.crashReason,
+    crashSpeed: recovered ? 0 : state.crashSpeed,
+    crashAngularVelocity,
     crashSpin: recovered ? 0 : state.crashSpin,
     crashTimer,
     edge: recovered ? 0 : state.edge * Math.exp(-6 * delta),
@@ -386,6 +401,7 @@ const stepCrashedRider = (state, delta, slopeGrade, surface, environment) => {
     hillRate: null,
     impactMeter: Math.max(0, state.impactMeter - 25 * delta),
     landingImpact: state.landingImpact * Math.exp(-3 * delta),
+    landingDrift: 0,
     lean: recovered ? 0 : state.lean * Math.exp(-4 * delta),
     legOffset: 0,
     load: 1,
@@ -498,6 +514,9 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
       compression: 1,
       crashed: true,
       crashReason: railEdgeCatch ? "rail-edge" : "edge-catch",
+      crashSpeed: state.speed,
+      crashAngularVelocity: (Math.sign(lateralSpeed || edge) || 1) *
+        clamp(0.6 + Math.abs(lateralSpeed) * 0.18, 0.6, 3.8),
       crashSpin: Math.sign(lateralSpeed || edge) || 1,
       crashTimer: CRASH_RECOVERY,
       edge,
@@ -574,12 +593,14 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
   }
 
   let boardOffset = state.boardOffset;
+  let landingDrift = Math.max(0, state.landingDrift - delta);
   let switchRiding = state.switchRiding;
   // Out of a landing the board keeps turning for a moment before it comes back.
   const slideSpin = grounded ? state.slideSpin * Math.exp(-SLIDE_SPIN_DECAY * delta) : 0;
   if (grounded) boardOffset += state.slideSpin * delta;
   const boardReturn = (stumbling ? STUMBLE_RETURN : BOARD_RETURN) *
-    (1 - clamp(Math.abs(state.slideSpin), 0, 1)) * delta;
+    (1 - clamp(Math.abs(state.slideSpin), 0, 1)) * delta *
+    (landingDrift > 0 ? 0.13 : 1);
   if (grounded && buttering) {
     // Slide out to the butter angle and sit there; held long enough, come on
     // round the half turn and stop, ready to ride away switch.
@@ -799,6 +820,8 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
     (grounded ? bumpImpact * 2.4 * delta : 0));
   let crashed = false;
   let crashReason = null;
+  let crashSpeed = 0;
+  let crashAngularVelocity = 0;
   let crashSpin = 0;
   let crashTimer = 0;
   let skid = state.skid;
@@ -859,7 +882,11 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
     if (verdict === "crash") {
       crashed = true;
       crashReason = misalign > CRASH_LANDING_ANGLE ? "landing-edge" : "impact-overload";
+      crashSpeed = Math.max(speed, touchdownSpeed);
       crashSpin = Math.sign(normalizeAngle(boardYaw - heading)) || 1;
+      crashAngularVelocity = crashSpin * clamp(
+        Math.abs(spinVelocity) + touchdownSpeed * 0.16 + misalign * 1.1, 0.55, 4.2,
+      );
       crashTimer = CRASH_RECOVERY;
     } else {
       // Friction of the touchdown itself: the flatter the landing, the more it costs.
@@ -877,12 +904,31 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
       }
       const landingMinSpeed = riderSpeedRangeAt(nextPosition.downhill).min;
       const landingSpeed = Math.max(Math.min(speed, landingMinSpeed), speed * kept);
-      const ratio = landingSpeed / Math.max(speed, 0.001);
-      velocity = { across: velocity.across * ratio, downhill: velocity.downhill * ratio };
-      speed = landingSpeed;
+      // The snow removes sideways momentum; it does not invent a new sideways
+      // kick. Project the carried velocity onto the board, then leave only some
+      // lateral slide on a sketchy touchdown.
+      const boardTravel = normalizeAngle(boardYaw - (switchRiding ? Math.PI : 0));
+      const carry = landingSpeed / Math.max(speed, 0.001);
+      const carriedAcross = velocity.across * carry;
+      const carriedDownhill = velocity.downhill * carry;
+      const forward = { across: Math.sin(boardTravel), downhill: Math.cos(boardTravel) };
+      const sideways = { across: Math.cos(boardTravel), downhill: -Math.sin(boardTravel) };
+      const alongSpeed = carriedAcross * forward.across + carriedDownhill * forward.downhill;
+      const sideSpeed = carriedAcross * sideways.across + carriedDownhill * sideways.downhill;
+      const sideRetained = verdict === "clean" ? 0 : 0.75;
+      velocity = {
+        across: forward.across * alongSpeed + sideways.across * sideSpeed * sideRetained,
+        downhill: forward.downhill * alongSpeed + sideways.downhill * sideSpeed * sideRetained,
+      };
+      speed = Math.hypot(velocity.across, velocity.downhill);
+      heading = Math.atan2(velocity.across, velocity.downhill);
       landingSpin = clamp(spinVelocity * SLIDE_SPIN_SHARE, -1.5, 1.5);
     }
     boardOffset = normalizeAngle(boardYaw - heading - (switchRiding ? Math.PI : 0));
+    // The board leads briefly after a visibly tweaked landing. Velocity may skid
+    // under it, but it must not erase the board's landing angle on the next tick.
+    landingDrift = Math.max(landingDrift,
+      clamp(Math.abs(boardOffset) * 0.38 + Math.abs(spinVelocity) * 0.08, 0, 0.7));
   }
   // The board's angle off the travel line on the step it leaves the snow.
   const boardSlip = Math.abs(normalizeAngle(boardYaw - heading));
@@ -931,12 +977,14 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
         1,
       )
     : 0;
+  const boardLeadsLanding = grounded && landingDrift > 0.01;
   const desiredTorsoYaw = normalizeAngle(
-    air > 0 ? boardYaw - spinVelocity * 0.1 : heading + (switchRiding ? Math.PI : 0),
+    air > 0 ? boardYaw - spinVelocity * 0.1
+      : boardLeadsLanding ? boardYaw : heading + (switchRiding ? Math.PI : 0),
   );
   const torsoYaw = normalizeAngle(
     state.torsoYaw + normalizeAngle(desiredTorsoYaw - state.torsoYaw) *
-      blend(air > 0 ? 12 : 5, delta),
+      blend(air > 0 ? 12 : boardLeadsLanding ? 2.4 : 5, delta),
   );
   const boardRotation = state.boardRotation + normalizeAngle(boardYaw - state.boardYaw);
   const torsoRotation = state.torsoRotation + normalizeAngle(torsoYaw - state.torsoYaw);
@@ -963,6 +1011,8 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
     crouchPressedAge,
     crashed,
     crashReason,
+    crashSpeed,
+    crashAngularVelocity,
     crashSpin,
     crashTimer,
     edge,
@@ -981,6 +1031,7 @@ export function stepRider(state, input = {}, deltaSeconds = 0, environment = {})
     hillRate: !legs.onSnow ? null : delta > 0 ? hillRate : state.hillRate,
     impactMeter,
     landingImpact,
+    landingDrift,
     lean,
     legOffset: legs.leg,
     load: legs.load,
