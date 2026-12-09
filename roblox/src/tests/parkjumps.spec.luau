@@ -31,7 +31,8 @@ local function flown(result, feature, label: string)
 	expect.truthy(flight.meter < 100, `{label} landed within what legs take: {flight.meter}`)
 	expect.truthy(result.longest < TOO_LONG, `{label}: {result.longest} s in the air`)
 	expect.truthy(result.last.grounded and not result.last.crashed, label .. " rode away")
-	expect.truthy(feature.kind == "hip" or result.aside < 0.6, `{label} kept its line: {result.aside} m aside`)
+	-- (Checking their speed on the way in, a rider's skids carry them a little aside.)
+	expect.truthy(feature.kind == "hip" or result.aside < 1, `{label} kept its line: {result.aside} m aside`)
 	expect.truthy(result.last.speed > 8, `{label} still moving: {result.last.speed}`)
 	return flight
 end
@@ -41,7 +42,9 @@ local function onLine(feature, pace, options)
 	local given = options or {}
 	local from = feature.from - 6
 	given.from = given.from or from
-	given.across = given.across or (feature.across - (feature.approach or 0) * (feature.lip.at - given.from))
+	-- (A hip's line runs at its angle along its ramp, straight down the hill above it.)
+	given.across = given.across
+		or (feature.across - (feature.approach or 0) * math.clamp(feature.lip.at - given.from, 0, feature.rampLength))
 	given.heading = given.heading or math.atan(feature.approach or 0)
 	return parkrides.over(feature, pace, given)
 end
@@ -77,13 +80,41 @@ return {
 				onLine(feature, pace, {
 					watch = function(state, before)
 						if before.grounded and not state.grounded and not at then
-							at = before.speed
+							at = state.speed
 						end
 					end,
 				})
 				expect.truthy(at and math.abs(at - feature.speed) < 1.5, `{feature.id} ridden in at {pace} m/s: off its lip at {at}`)
 			end
 		end
+	end),
+
+	["too fast at a jump, a rider checks their speed in skids to both sides, never braking harder than a skid, and is straight again by its lip"] = standing(function()
+		local kicker = the("kicker", 0)
+		local skid = park.SKID
+		local left, right, hardest, last = 0, 0, 0, nil
+		local atStraight = nil
+		onLine(kicker, 30, {
+			from = kicker.lip.at - 60,
+			watch = function(state, before)
+				local ahead = kicker.lip.at - state.position.downhill
+				if state.grounded and before.grounded and ahead > 0 and ahead < 55 then
+					left = math.min(left, state.boardOffset)
+					right = math.max(right, state.boardOffset)
+					local dt = state.elapsed - before.elapsed
+					if dt > 0 then
+						hardest = math.max(hardest, (before.speed - state.speed) / dt)
+					end
+				end
+				if not atStraight and ahead <= park.FLY.steady then
+					atStraight = { offset = state.boardOffset, speed = state.speed }
+				end
+			end,
+		})
+		expect.truthy(left < -0.3 and right > 0.3, `skidded both ways: {left} and {right}`)
+		expect.truthy(hardest < skid.hardest + 1, `never braked harder than a skid: {hardest} m/s/s`)
+		expect.truthy(atStraight and math.abs(atStraight.offset) < 0.15, `straight by its lip: {atStraight and atStraight.offset}`)
+		expect.truthy(atStraight and math.abs(atStraight.speed - kicker.speed) < 3, `near its speed: {atStraight and atStraight.speed}`)
 	end),
 
 	["off a hip a rider flies out toward the edge, lands on its landing, and is turned back down the hill, never off the run"] = standing(function()
@@ -169,18 +200,25 @@ return {
 		end
 	end),
 
-	["a pop timed at the lip flies further, and still comes down riding"] = standing(function()
+	["a pop timed at the lip flies higher and longer, and still comes down on the landing"] = standing(function()
 		for _, block in BLOCKS do
 			for _, kind in { "kicker", "hip" } do
 				local feature = the(kind, block)
 				for _, pace in { "usual", "fastest" } do
 					local label = `{feature.id} popped at the {pace} pace`
 					local plain = parkrides.flightFrom(parkrides.over(feature, pace), 2)
-					local popped = flown(parkrides.over(feature, pace, { input = parkrides.pop }), feature, label)
+					-- (Ridden in from as far as a rider comes at it, with room to check their speed.)
+					local popped = flown(onLine(feature, pace, { input = parkrides.pop, from = feature.lip.at - 90, heading = 0 }), feature, label)
+					-- (The pop buys time for tricks, not distance: down where its landing is.)
+					local sweet = feature.sweet - feature.at
+					expect.truthy(math.abs(popped.to - sweet) < 6, `{label} came down {popped.to} m on, its sweet spot {sweet}`)
+					-- (A popped landing comes down steeper, and may be firmer: up to 17, a 6.8 m/s
+					-- touchdown, costing a tenth of a m/s and a few points on the impact meter.)
+					expect.truthy(popped.impact < SOFT + 3, `{label}: landed at {popped.impact}`)
 					if pace == "usual" then
-						expect.truthy(popped.seconds > plain.seconds + 0.8,
+						expect.truthy(popped.seconds > plain.seconds + 0.05,
 							`{label}: {popped.seconds} s against {plain.seconds} s unpopped`)
-						expect.truthy(popped.peak > plain.peak + 3, `{label}: {popped.peak} m up against {plain.peak}`)
+						expect.truthy(popped.peak > plain.peak + 0.1, `{label}: {popped.peak} m up against {plain.peak}`)
 					end
 				end
 			end

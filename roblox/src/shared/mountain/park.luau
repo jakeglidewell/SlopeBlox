@@ -51,15 +51,15 @@ local LIP_REACH = 12
 -- Every feature's measure, in metres.
 park.SIZES = table.freeze({
 	-- A jump is three things: a takeoff, the snow of the gap, and a landing. The
-	-- takeoff curves up out of the hill to a lip `lip` high that leaves the snow at
-	-- `takeoff` (a rise a metre, the world's, whatever the hill does there), then
+	-- takeoff curves up out of the hill to a lip `lip` high that sends a rider up at
+	-- `up` m/s at the speed it is built for (`designSpeed`), whatever the hill does there, then
 	-- falls away behind at `back`. At least `gap` metres of snow on, the landing's
 	-- face climbs at `face` to a flat top `top` long (its knuckle), as high as a
 	-- flight at `speed` m/s clears by `clear` metres `knuckle` of the way to where it
 	-- comes down, and then falls as that flight does (see `landing`). `half` is half
 	-- the width ridden, `skirt` the bank at each side.
 	kicker = table.freeze({
-		lip = 3, takeoff = 0.2, back = 1.2, gap = 4, face = 1, top = 2, knuckle = 0.45, clear = 1.4,
+		lip = 3, up = 3.4, back = 1.2, gap = 4, face = 1, top = 2, knuckle = 0.45, clear = 1.4,
 		half = 3, skirt = 2.5, speed = 17,
 	}),
 	-- A hip: a jump at the edge of the run, ridden out toward the edge at `angle`
@@ -68,14 +68,14 @@ park.SIZES = table.freeze({
 	-- `outer` metres from the middle of the run (it ends at 24). Its lip is `edge`
 	-- metres out, square to that way.
 	hip = table.freeze({
-		lip = 2.2, takeoff = 0.16, back = 1.2, gap = 3, face = 1, top = 2, knuckle = 0.45, clear = 1.1,
-		half = 3, skirt = 2, angle = 0.12, edge = 17.5, outer = 22.5, speed = 15,
+		lip = 2.2, up = 2.3, back = 1.2, gap = 3, face = 1, top = 2, knuckle = 0.45, clear = 1.1,
+		half = 3, skirt = 2, angle = 0.12, edge = 18, outer = 22.5, speed = 15,
 	}),
 	-- A box and a rail: a deck `top` over the hill at each end (more where the snow
 	-- under it would otherwise reach within `clear` of it), `half` its half width,
 	-- and a ride-on of snow `ramp` long and `rampHalf` wide each side of the middle.
-	box = table.freeze({ length = 18, half = 1.1, top = 0.5, clear = 0.12, ramp = 10, rampHalf = 1.5, skirt = 0.8 }),
-	rail = table.freeze({ length = 16, half = 0.35, top = 0.5, clear = 0.12, ramp = 10, rampHalf = 0.8, skirt = 0.8 }),
+	box = table.freeze({ length = 18, half = 1.3, top = 0.5, clear = 0.12, ramp = 10, rampHalf = 1.9, skirt = 0.8 }),
+	rail = table.freeze({ length = 18, half = 0.35, top = 0.5, clear = 0.12, ramp = 10, rampHalf = 1.2, skirt = 0.8 }),
 	-- A ball, its middle `sunk` under the hill.
 	ball = table.freeze({ radius = 1.5, sunk = 0.6 }),
 	-- A wall at the run's edge: a face from its `foot` (buried) up to its `crest`
@@ -93,7 +93,7 @@ local SIZES = park.SIZES
 -- (a box or rail by where its deck starts, a ball by its middle, a jump by its
 -- lip). A jump's place on the hill's wave is what decides how far it flies:
 -- these were found by riding them.
-local ROWS = table.freeze({ jibs1 = 36, ball1 = 62, ball2 = 76, jibs2 = 108, hip = 150, kicker = 178 })
+local ROWS = table.freeze({ jibs1 = 30, ball = 70, jibs2 = 105, hip = 150, kicker = 178 })
 -- A wall stands on whichever edge has no side hit beside it: the first place that
 -- is free, trying from `first` metres into the stretch every `shift` metres,
 -- with `margin` metres clear at each end.
@@ -222,7 +222,7 @@ end
 -- A jump's takeoff and landing, as two sheets. The takeoff curves up out of the
 -- hill (its height over it going as the square of the way along) to the lip, so
 -- the snow leaves the hill smoothly and meets the lip at the slope that sends a
--- rider off at `S.takeoff`; behind the lip it falls at `S.back` under the snow.
+-- rider up at `S.up` m/s at `speed`; behind the lip it falls at `S.back` under the snow.
 -- A rider leaving the lip at `along` m/s down the hill then flies `flight(x)` high
 -- `x` metres on. They come down at the sweet spot, where that flight has come down
 -- to `SWEET` of the lip's height over the hill; the landing meets the flight there,
@@ -246,8 +246,8 @@ local function slopeAt(across: number, downhill: number): number
 end
 
 -- The takeoff's rows: `{ x, height over the hill }`, and how far back it starts.
-local function takeoff(S, across: number, lip: number)
-	local fall = math.max(S.takeoff - slopeAt(across, lip), 0.25)
+local function takeoff(S, across: number, lip: number, speed: number)
+	local fall = math.max(S.up / speed - slopeAt(across, lip), 0.25)
 	local length = 2 * S.lip / fall
 	local rows = { { -length - 1, park.BURIED } }
 	for step = 1, TURNS do
@@ -341,19 +341,27 @@ local function landing(S, middle: number, at: number, us: { number }, rise: numb
 	return ws, heights, sweet, knuckle
 end
 
+-- The speed a jump is built for. (Built for the hill's quicker pace further down
+-- the mountain, its flights grew too long for its stretch and its landings too
+-- hard: a rider is slowed to it on the way in instead, park.SKID.)
+local function designSpeed(S, _lip: number): number
+	return S.speed
+end
+
 local function kicker(id: string, lane: number, lip: number)
 	local S = SIZES.kicker
 	local out = S.half + S.skirt
 	local us = { -out, -S.half, S.half, out }
-	local rows, length, rise = takeoff(S, lane, lip)
+	local speed = designSpeed(S, lip)
+	local rows, length, rise = takeoff(S, lane, lip, speed)
 	local ws, heights = {}, {}
 	for _, row in rows do
 		table.insert(ws, row[1])
 		table.insert(heights, across4(lane, lip, 0, us, row[1], row[2]))
 	end
-	local landWs, landHeights, sweet, knuckle = landing(S, lane, lip, us, rise, S.speed, rows[#rows][1])
+	local landWs, landHeights, sweet, knuckle = landing(S, lane, lip, us, rise, speed, rows[#rows][1])
 	return feature({
-		id = id, kind = "kicker", across = lane, at = lip, speed = S.speed, sweet = lip + sweet, knuckle = lip + knuckle,
+		id = id, kind = "kicker", across = lane, at = lip, speed = speed, sweet = lip + sweet, knuckle = lip + knuckle,
 		approach = 0, rampLength = length, rise = rise,
 		lip = table.freeze({ at = lip, half = S.half, skew = 0 }),
 		pieces = { sheet(lane, lip, us, ws, heights, 0), sheet(lane, lip, us, landWs, landHeights, 0) },
@@ -369,7 +377,8 @@ local function hip(id: string, side: number, lip: number)
 	local skew = approach
 	local out = S.half + S.skirt
 	local us = { -out, -S.half, S.half, out }
-	local rows, length, rise = takeoff(S, lane, lip)
+	local speed = designSpeed(S, lip)
+	local rows, length, rise = takeoff(S, lane, lip, speed)
 	local ws, heights = {}, {}
 	for _, row in rows do
 		table.insert(ws, row[1])
@@ -379,9 +388,9 @@ local function hip(id: string, side: number, lip: number)
 	local inner, outer = -out, side * S.outer - lane
 	local landUs = if side > 0 then { inner, inner + S.skirt, outer - 1.5, outer } else { outer, outer + 1.5, -inner - S.skirt, -inner }
 	local behind = rows[#rows][1] + math.abs(skew) * out
-	local landWs, landHeights, sweet, knuckle = landing(S, lane, lip, landUs, rise, S.speed * math.cos(S.angle), behind)
+	local landWs, landHeights, sweet, knuckle = landing(S, lane, lip, landUs, rise, speed * math.cos(S.angle), behind)
 	return feature({
-		id = id, kind = "hip", across = lane, at = lip, side = side, speed = S.speed, sweet = lip + sweet,
+		id = id, kind = "hip", across = lane, at = lip, side = side, speed = speed, sweet = lip + sweet,
 		knuckle = lip + knuckle, approach = approach, rampLength = length, rise = rise,
 		lip = table.freeze({ at = lip, half = S.half, skew = skew }),
 		pieces = { sheet(lane, lip, us, ws, heights, skew), sheet(lane, lip, landUs, landWs, landHeights, 0) },
@@ -493,12 +502,13 @@ local function build(index: number)
 	local a, b, c = park.LANES[turn + 1], park.LANES[(turn + 1) % 3 + 1], park.LANES[(turn + 2) % 3 + 1]
 	local name = tostring(index) .. ":"
 	local features = {
+		-- (The kicker's lane is left clear after the first row: a long way in to it,
+		-- room to check speed.)
 		slide(name .. "rail1", "rail", a, start + ROWS.jibs1),
 		slide(name .. "box1", "box", c, start + ROWS.jibs1),
-		ball(name .. "ball1", b, start + ROWS.ball1),
-		ball(name .. "ball2", a, start + ROWS.ball2),
+		ball(name .. "ball1", b, start + ROWS.ball),
+		slide(name .. "rail2", "rail", a, start + ROWS.jibs2),
 		slide(name .. "box2", "box", b, start + ROWS.jibs2),
-		slide(name .. "rail2", "rail", c, start + ROWS.jibs2),
 		kicker(name .. "kicker", c, start + ROWS.kicker),
 	}
 	-- A hip stands at an edge, on the side of the lane left empty after the second
@@ -673,6 +683,26 @@ function park.sliding(state)
 		return nil
 	end
 	return stood
+end
+
+-- For a rider standing on a rail's or a box's deck, the deck as a board feels it:
+-- `heightAt(across, downhill)` answering the deck's own straight line, across and
+-- past its ends, so a board laid along it or across it stands on it. (The board
+-- feels the snow 2.4 m either side of its middle, rider/planing, and a deck is
+-- narrower than that.) Nil anywhere else.
+function park.deckLine(state)
+	if not park.installed() or not state.grounded or state.crashed then
+		return nil
+	end
+	local stood = park.sliding(state)
+	if not stood then
+		return nil
+	end
+	local deck = stood.slide
+	local grade = (deck.far - deck.near) / (deck.to - deck.from)
+	return function(_across: number, downhill: number): number
+		return deck.near + grade * (downhill - deck.from)
+	end
 end
 
 -- How far ahead a lip is, within LIP_REACH: a jump's, for a rider on its ramp; the
@@ -996,11 +1026,25 @@ end
 -- a second. From a jump's start to `beyond` metres past its landing the hill's
 -- slowest pace is let go too: they come back up to it at no more than `regain`
 -- metres a second, each second.
-park.FLY = table.freeze({ rate = 6, from = 30, regain = 2.5, beyond = 60, steady = 10, after = 0.4, straighten = 3, edge = 12, air = 0.3 })
+-- How a rider too fast for a jump checks their speed on its way in: skids held for
+-- them `each` seconds a side, the arrow held as hard as `span` m/s too fast asks
+-- (from `least` to `most`: the board turned out, not thrown across), from `over` m/s too fast, ending `straighten` metres
+-- before the steady stretch at its lip; slowing at `brake` m/s a second, and a rider
+-- too slow gathering speed at `push`.
+park.SKID = table.freeze({ each = 0.55, span = 6, least = 0.4, most = 0.6, over = 0.8, straighten = 6, brake = 7, bite = 0.5, hardest = 12, push = 3,
+	clear = 25, after = 15 })
+local SKID = park.SKID
+
+park.FLY = table.freeze({ rate = 6, from = 90, regain = 2.5, beyond = 60, steady = 10, after = 0.4, straighten = 3, edge = 12, air = 0.3 })
 local FLY = park.FLY
 -- A rider is launched off a lip leaving the snow from `before` metres short of it
 -- to `after` past it.
 local LAUNCH = table.freeze({ before = 3, after = 2 })
+-- The most a pop at a lip adds to how fast a rider goes up, m/s.
+local POP_MOST = 4
+-- How much steeper (a fall a metre) than its landing a popped rider may come down.
+local POP_STEEPER = 0.15
+local POP_FURTHER = 2
 
 -- The jump whose ramp a rider is on, and how far ahead its lip is.
 function park.rampOf(state)
@@ -1031,6 +1075,21 @@ local function jumpLanding(across: number, downhill: number): boolean
 	for index = max(0, blockAt(downhill) - 1), blockAt(downhill) do
 		for _, stood in block(index) do
 			if stood.lip and downhill >= stood.at and downhill <= stood.to and across >= stood.left and across <= stood.right then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Is a place on the way into a rail or a box (within `SKID.clear` metres of its
+-- ride-on), on it, or just off its end (`SKID.after` metres)? No speed check there.
+local function nearDeck(across: number, downhill: number): boolean
+	for index = max(0, blockAt(downhill - SKID.after)), blockAt(downhill + SKID.clear) do
+		for _, stood in block(index) do
+			local deck = stood.slide
+			if deck and downhill >= deck.rampFrom - SKID.clear and downhill <= deck.to + SKID.after
+				and abs(across - stood.across) <= deck.rampHalf + 2 then
 				return true
 			end
 		end
@@ -1096,23 +1155,52 @@ end
 -- `after`, which has just left the snow off `stood`'s lip from `before`, sent off
 -- at the lip's own angle: the rules ride the body on the snow smoothed over 16.5
 -- metres (legs.smoothHeight), which flattens a takeoff shorter than that, and
--- the fall behind its lip, and at the speed it is built for. What a pop added is
--- kept on top.
+-- the fall behind its lip, and at the speed it is built for. What a pop adds goes
+-- into height, with the speed down the hill eased to land in the same place.
 local function launched(stood, before, after)
-	-- (At the speed its landing is shaped for, the way they were going.)
 	local way = math.atan2(after.velocity.across, after.velocity.downhill)
-	local sped = table.clone(after)
-	sped.velocity = { across = stood.speed * math.sin(way), downhill = stood.speed * math.cos(way) }
-	after = physics.createRiderState(sped)
 	local angle = math.atan(stood.approach or 0)
-	local along = stood.speed * math.cos(way - angle)
-	-- (A pop: how much faster up than the snow under them it sent them.)
+	-- The flight its landing is shaped for: off the lip at `rise`, `design` m/s down
+	-- the hill, coming down `drop` metres below the lip `s` metres on.
+	local design = stood.speed * math.cos(angle)
+	local s = stood.sweet - stood.at
+	local drop = stood.rise * s - 0.5 * GRAVITY * s * s / (design * design)
+	-- (The landing there falls as that flight does.)
+	local slope = stood.rise - GRAVITY * s / (design * design)
+	-- From where they really left the snow: a step short of the lip or past it, and
+	-- as much lower than its top.
+	local from = before.position
+	local lipAt = stood.lip.at + stood.lip.skew * (from.across - stood.across)
+	local short = lipAt - from.downhill
+	local lower = park.height(from.across, lipAt - 0.02) - park.height(from.across, from.downhill)
+	local reach, fall = s + short, drop + lower
+	-- (A pop: how much faster up than the snow under them it sent them, up to `POP_MOST`.)
 	local popped = if after.popped and not before.popped
-		then math.max(0, after.worldVerticalVelocity - js.finiteOr(before.worldVerticalVelocity, 0))
+		then math.clamp(after.worldVerticalVelocity - js.finiteOr(before.worldVerticalVelocity, 0), 0, POP_MOST)
 		else 0
-	local change = along * stood.rise + popped - after.worldVerticalVelocity
+	-- Popped, they go up faster: they are sent down the hill as much slower as comes
+	-- down at the same spot, so a pop buys time in the air, not distance. And no more
+	-- of it than comes down at the landing's own slope, within `POP_STEEPER`.
+	local function flight(extra: number)
+		-- (Aimed `POP_FURTHER` metres further down its landing for each m/s of pop,
+		-- where the rules' smoothed snow is clear of its knuckle and as steep as it.)
+		local aim = reach + extra * POP_FURTHER
+		local up = design * stood.rise + extra
+		local below = fall + (aim - reach) * slope
+		local seconds = (up + math.sqrt(up * up - 2 * GRAVITY * below)) / GRAVITY
+		local downhill = aim / seconds
+		return up, downhill, (up - GRAVITY * seconds) / downhill
+	end
+	local _, _, landing = flight(0)
+	local up, downhill, coming = flight(popped)
+	while popped > 0 and coming < landing - POP_STEEPER do
+		popped = math.max(0, popped - 0.25)
+		up, downhill, coming = flight(popped)
+	end
 	local sent = table.clone(after)
-	sent.worldVerticalVelocity = after.worldVerticalVelocity + change
+	sent.velocity = { across = downhill * math.tan(math.clamp(way, -1.2, 1.2)), downhill = downhill }
+	local change = up - after.worldVerticalVelocity
+	sent.worldVerticalVelocity = up
 	if isFinite(after.verticalVelocity) then
 		sent.verticalVelocity = after.verticalVelocity + change
 	end
@@ -1169,6 +1257,19 @@ function park.step(state, input, delta: number?, environment)
 		-- (Off a jump, built for slower than the hill's pace here: back up to it gently.)
 		given.slowest = min(slowest, js.finiteOr(state.speed, 0) + FLY.regain * js.finiteOr(delta, 0))
 	end
+	-- Too fast for it, they check their speed: the arrows are held for them, skidding
+	-- the board out to one side and then the other (`park.SKID`), unless they hold
+	-- one themselves.
+	local skidding = ramp ~= nil and state.grounded and not state.crashed and not on
+		and not nearDeck(position.across, position.downhill)
+		and rampAhead > FLY.steady + SKID.straighten
+		and js.finiteOr(state.speed, 0) > ramp.speed + SKID.over
+		and js.finiteOr(ruled.steer, 0) == 0
+	if skidding then
+		ruled = table.clone(ruled)
+		local side = if math.floor(js.finiteOr(state.elapsed, 0) / SKID.each) % 2 == 0 then 1 else -1
+		ruled.steer = side * js.clamp((state.speed - ramp.speed) / SKID.span, SKID.least, SKID.most)
+	end
 	local after = physics.stepRider(state, ruled, delta, given)
 	local steady = state.grounded and not after.crashed
 		and ((ramp and rampAhead <= FLY.steady) or js.finiteOr(state.steadyFor, 0) > 0)
@@ -1201,8 +1302,21 @@ function park.step(state, input, delta: number?, environment)
 	local seconds = max(0, after.elapsed - state.elapsed)
 	after = park.assist(guided(after, seconds), guiding, seconds)
 	if ramp and after.grounded and not after.crashed then
+		-- (Skidding, they slow as hard as a skid does; nothing on its ride-up slows them
+		-- harder; too slow, they gather speed gently. Whatever is left is made up as they leave the lip.)
+		local was = js.finiteOr(state.speed, 0)
 		local speed = js.hypot(after.velocity.across, after.velocity.downhill)
-		after = going(after, speed + (ramp.speed - speed) * (1 - math.exp(-FLY.rate * seconds)))
+		-- (The more too fast, the harder the skid bites: `brake` m/s a second, more by
+		-- `bite` for each m/s too fast, no more than `hardest`.)
+		local brake = math.clamp(SKID.bite * (was - ramp.speed), SKID.brake, SKID.hardest)
+		local floor = was - brake * seconds
+		local want = if skidding then math.max(ramp.speed, floor) else math.max(speed, floor)
+		if want < ramp.speed then
+			want = math.min(ramp.speed, math.max(want, was + SKID.push * seconds))
+		end
+		if want ~= speed then
+			after = going(after, want)
+		end
 	end
 	local landed = not state.grounded and after.grounded and not after.crashed
 		and js.finiteOr(state.airtime, 0) >= FLY.air and jumpLanding(after.position.across, after.position.downhill)

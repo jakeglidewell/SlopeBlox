@@ -50,6 +50,25 @@ local function riderAt(across: number, downhill: number, speed: number, changes:
 end
 
 return {
+	["drawn on a rail or a box, the board stands on its deck: along it, across it, and near its ends"] = standing(function()
+		local skeleton = require(shared.rider.skeleton)
+		for _, kind in { "rail", "box" } do
+			local feature = the(kind, 1)
+			local deck = feature.slide
+			for _, along in { 0.5, deck.to - deck.from - 0.5, (deck.to - deck.from) / 2 } do
+				local downhill = deck.from + along
+				local top = deck.near + (deck.far - deck.near) * along / (deck.to - deck.from)
+				for _, turn in { 0, math.pi / 2 } do
+					local state = riderAt(feature.across, downhill, 20, { surface = SURFACE[kind] })
+					local _, _, planed = skeleton.footing(state, { boardYaw = state.boardYaw + turn })
+					-- (Measured in metres: expect.near's tolerance grows with the size of the numbers.)
+					expect.truthy(math.abs(planed.height - top) < 0.06,
+						`{kind} {along} m on, turned {turn}: the board {planed.height - top} m off the deck`)
+				end
+			end
+		end
+	end),
+
 	["a rider who rides straight at a box slides it end to end and rides away, at the slowest, the usual and the fastest pace"] = straightAt("box"),
 
 	["and a rail the same"] = straightAt("rail"),
@@ -213,10 +232,12 @@ return {
 		for _, kind in { "box", "rail" } do
 			local feature = the(kind, 0)
 			local middle = (feature.slide.from + feature.slide.to) / 2
-			local rise = park.height(feature.across, middle) - park.height(feature.across + 2.5, middle)
+			-- (From the snow just outside its bank.)
+			local out = SIZES[kind].rampHalf + SIZES[kind].skirt + 0.3
+			local rise = park.height(feature.across, middle) - park.height(feature.across - out, middle)
 			for _, lateral in { 4, 9 } do
 				local way = 1
-				local state = riderAt(feature.across - way * 2.6, middle, 20, {
+				local state = riderAt(feature.across - way * out, middle, 20, {
 					grounded = true, heading = math.atan2(way * lateral, 20),
 					velocity = { across = way * lateral, downhill = 20 },
 				})

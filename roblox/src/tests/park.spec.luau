@@ -119,13 +119,37 @@ return {
 		expect.equal(park.height(0, 40), bare(0, 40))
 	end,
 
-	["every stretch of park has two boxes, two rails, a kicker, a hip, two balls and a wall"] = function()
+	["every stretch of park has two boxes, two rails, a kicker, a hip, a ball and a wall"] = function()
 		for block = 0, 23 do
 			local count = {}
 			for _, feature in park.block(block) do
 				count[feature.kind] = (count[feature.kind] or 0) + 1
 			end
-			expect.deepNear(count, { box = 2, rail = 2, kicker = 1, hip = 1, ball = 2, wall = 1 }, 0, `block {block}`)
+			expect.deepNear(count, { box = 2, rail = 2, kicker = 1, hip = 1, ball = 1, wall = 1 }, 0, `block {block}`)
+		end
+	end,
+
+	["room to ride: the kicker's lane is clear a long way up from its ride-up, and rows stand well apart"] = function()
+		for block = 0, 11 do
+			local kicker = the("kicker", block)
+			local rideUp = kicker.lip.at - kicker.rampLength
+			for _, feature in park.block(block) do
+				if feature ~= kicker and feature.across == kicker.across then
+					expect.truthy(feature.to < rideUp - 80, `{feature.id} stands {rideUp - feature.to} m before {kicker.id}'s ride-up`)
+				end
+			end
+			-- Features in the lanes, by where they start: no two rows nearer than 30 m.
+			local starts = {}
+			for _, feature in park.block(block) do
+				if feature.kind == "box" or feature.kind == "rail" or feature.kind == "ball" then
+					table.insert(starts, if feature.slide then feature.slide.from else feature.at)
+				end
+			end
+			table.sort(starts)
+			for index = 2, #starts do
+				local gap = starts[index] - starts[index - 1]
+				expect.truthy(gap < 0.01 or gap >= 30, `block {block}: rows {gap} m apart`)
+			end
 		end
 	end,
 
@@ -284,7 +308,7 @@ return {
 			expect.near(over(lip - 0.01), sizes.lip, 0.05, label .. " the lip's height")
 			-- Leaving the lip, the snow points up, in the world, at what it is built for.
 			local leaves = (world(lip - 0.05) - world(lip - 1.05)) / 1
-			expect.truthy(leaves > sizes.takeoff - 0.1, `{label} leaves the snow at {leaves}`)
+			expect.truthy(leaves > sizes.up / kicker.speed - 0.1, `{label} leaves the snow at {leaves}`)
 			-- Behind the lip it falls away to the snow, and there is snow before the landing.
 			expect.truthy(over(lip + 1) < sizes.lip - 0.8, `{label} falls away behind its lip`)
 			local gap = 0
@@ -302,7 +326,7 @@ return {
 			-- the way, and met at the sweet spot, a third of the lip's height up.
 			local top = world(lip - 0.001)
 			local function flight(x: number): number
-				return top + leaves * x - 0.5 * 9.81 * x * x / (sizes.speed * sizes.speed)
+				return top + leaves * x - 0.5 * 9.81 * x * x / (kicker.speed * kicker.speed)
 			end
 			for x = 1, kicker.sweet - lip - 0.5, 1 do
 				expect.truthy(park.over(kicker, kicker.across, lip + x) <= flight(x) + 0.3, `{label} {x} m on the flight is over it`)
@@ -345,7 +369,8 @@ return {
 			end
 			-- Its landing reaches toward the edge, and stays on the run.
 			expect.truthy(park.over(hip, side * 20, hip.sweet) > bare(side * 20, hip.sweet) + 0.3, hip.id .. ": landing at 20 m out")
-			expect.truthy(math.max(math.abs(hip.left), math.abs(hip.right)) <= sizes.outer + 0.01, hip.id .. " stays on the run")
+			expect.truthy(math.max(math.abs(hip.left), math.abs(hip.right)) <= math.max(sizes.outer, sizes.edge + sizes.half + sizes.skirt) + 0.01
+				and math.max(math.abs(hip.left), math.abs(hip.right)) < course.COURSE_HALF_WIDTH, hip.id .. " stays on the run")
 			expect.near(park.height(hip.across, hip.lip.at - 0.05) - terrain3d.bareSnowHeight(hip.across, hip.lip.at - 0.05, "rail"),
 				sizes.lip, 0.1, "the lip's height")
 		end

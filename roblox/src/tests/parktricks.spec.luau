@@ -111,7 +111,9 @@ return {
 				return { jump = if now then 1 else 0, steer = if popped then 1 else 0 }
 			end,
 			watch = function(state, before)
-				if state.grounded and not before.grounded and landedTurn == nil and state.surface == "rail" then
+				-- (The first step riding it: landing right at its start, the step that lands
+				-- still rides as the snow it came from.)
+				if state.grounded and landedTurn == nil and state.surface == "rail" then
 					landedTurn = state.slideTurn
 				end
 			end,

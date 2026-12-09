@@ -10,6 +10,7 @@ local legs = require(script.Parent.legs)
 local planing = require(script.Parent.planing)
 local rig = require(script.Parent.rig)
 local terrain3d = require(script.Parent.Parent.mountain.terrain3d)
+local park = require(script.Parent.Parent.mountain.park)
 
 local skeleton = {}
 
@@ -218,9 +219,11 @@ function skeleton.footing(state, pose)
 	local across = if position and isFinite(position.across) then position.across else 0
 	local surface = state.surface
 	local boardYaw = if isFinite(pose.boardYaw) then pose.boardYaw else orDefault(js.number(state.boardYaw), 0)
+	-- (On a rail's or a box's deck the board stands on the deck's line, mountain/park.)
+	local deck = park.deckLine(state)
 	return terrain3d.snowSurfaceHeight(across, distance, surface),
 		terrain3d.snowSurfaceNormal(across, distance, surface),
-		planing.planeBoard(function(x, d)
+		planing.planeBoard(deck or function(x, d)
 			return terrain3d.snowSurfaceHeight(x, d, surface)
 		end, across, distance, boardYaw),
 		-- (How high the snow really is at a place measured from the rider.)

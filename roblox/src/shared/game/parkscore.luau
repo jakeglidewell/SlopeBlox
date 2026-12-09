@@ -68,7 +68,7 @@ function parkscore.step(tracker, previous, current, pose)
 		local jump = park.jumpAt(from.across, from.downhill, 4, 4)
 		air = {
 			kind = if jump then jump.kind
-				elseif onDeck(previous) then "out"
+				elseif onDeck(previous) and current.popped then "out"
 				elseif ballAt(from.across, from.downhill) then "ball"
 				elseif park.wallAt(from.across, from.downhill) then "wall"
 				else nil,
